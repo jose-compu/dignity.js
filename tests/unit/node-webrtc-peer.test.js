@@ -1,8 +1,10 @@
 const {
   NODE_WEBRTC_PEER_LIBRARY_MISSING,
+  NODE_WEBRTC_BACKENDS_DOCS_URL,
   NodeWebRTCPeerLibraryMissingError,
   createNodeWebRTCPeerFactory,
-  createFakeNodeWebRTCBackend
+  createFakeNodeWebRTCBackend,
+  getNodeWebRTCBackendStatus
 } = require('../../src/streaming/node-webrtc-peer');
 const { createWebRTCDataChannelTransport: createTransport } = require('../../src/streaming/webrtc-stream-signaling');
 const { createSignedMediaChunk } = require('../../src/streaming/media-chunk');
@@ -43,6 +45,62 @@ describe('node WebRTC peer factory', () => {
     ).rejects.toMatchObject({
       code: NODE_WEBRTC_PEER_LIBRARY_MISSING
     });
+  });
+
+  test('install error message names command per backend', () => {
+    const dc = new NodeWebRTCPeerLibraryMissingError(
+      ['node-datachannel'],
+      'import failed',
+      'node-datachannel'
+    );
+    expect(dc.message).toContain('npm install node-datachannel');
+    expect(dc.message).toContain(NODE_WEBRTC_BACKENDS_DOCS_URL);
+    const wr = new NodeWebRTCPeerLibraryMissingError(['werift'], 'x', 'werift');
+    expect(wr.message).toContain('npm install werift');
+    const auto = new NodeWebRTCPeerLibraryMissingError(
+      ['node-datachannel', 'werift'],
+      'both missing',
+      'auto'
+    );
+    expect(auto.message).toContain('npm install node-datachannel');
+    expect(auto.message).toContain('npm install werift');
+    expect(auto.message).toContain('optional peer');
+  });
+
+  test('getNodeWebRTCBackendStatus without throwing', async () => {
+    const none = await getNodeWebRTCBackendStatus(async () => {
+      throw new Error('missing');
+    });
+    expect(none.installed['node-datachannel']).toBe(false);
+    expect(none.installed.werift).toBe(false);
+    expect(none.autoWouldSelect).toBeNull();
+    const ndcOnly = await getNodeWebRTCBackendStatus(async (id) => {
+      if (id === 'node-datachannel') {
+        return {};
+      }
+      throw new Error('missing');
+    });
+    expect(ndcOnly.installed['node-datachannel']).toBe(true);
+    expect(ndcOnly.autoWouldSelect).toBe('node-datachannel');
+  });
+
+  test('fake backend exposes bufferedAmount contract', async () => {
+    const fake = createFakeNodeWebRTCBackend();
+    const factory = await createNodeWebRTCPeerFactory({
+      testBackend: fake,
+      sendHighWaterMark: 4096,
+      bufferedAmountLowThreshold: 1024
+    });
+    const adapterOrigin = await factory.createNetworkAdapter('o-bp');
+    const adapterViewer = await factory.createNetworkAdapter('v-bp');
+    await adapterOrigin.connectToPeer('v-bp');
+    const binding = adapterOrigin._channels.get('v-bp');
+    expect(typeof binding.getBufferedAmount).toBe('function');
+    binding.setBufferedAmountLowThreshold(512);
+    expect(binding.getBufferedAmount()).toBe(0);
+    await adapterOrigin.send('v-bp', { ping: 1 });
+    expect(binding.getBufferedAmount()).toBeGreaterThanOrEqual(0);
+    await factory.close();
   });
 
   test('fake backend WHIP peerFactory returns answer SDP', async () => {

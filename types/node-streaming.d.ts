@@ -142,9 +142,16 @@ declare module 'dignity.js/node' {
     close(): Promise<void>;
   }
 
+  export function getNodeWebRTCBackendStatus(loadModule?: (id: string) => Promise<unknown>): Promise<{
+    installed: Record<string, boolean>;
+    autoWouldSelect: string | null;
+  }>;
+
   export function createNodeWebRTCPeerFactory(options?: {
     backend?: 'auto' | 'node-datachannel' | 'werift';
     iceServers?: string[];
+    sendHighWaterMark?: number;
+    bufferedAmountLowThreshold?: number;
     loadModule?: (id: string) => Promise<unknown>;
     testBackend?: unknown;
   }): Promise<NodeWebRTCPeerFactory>;

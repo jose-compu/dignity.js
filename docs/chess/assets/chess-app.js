@@ -37524,11 +37524,13 @@ var require_rendition_ladder = __commonJS({
     function mapSvcLayersToLayerId(spatialLayerId, temporalLayerId = 0) {
       const spatial = Number.isFinite(spatialLayerId) ? Math.max(0, Math.floor(spatialLayerId)) : 0;
       const temporal = Number.isFinite(temporalLayerId) ? Math.max(0, Math.floor(temporalLayerId)) : 0;
-      const combined = spatial * 2 + Math.min(temporal, 1);
-      if (combined >= 2) {
+      if (spatial >= 2) {
         return "L2";
       }
-      if (combined >= 1) {
+      if (spatial >= 1) {
+        return "L1";
+      }
+      if (temporal >= 1) {
         return "L1";
       }
       return "L0";
@@ -41432,9 +41434,6 @@ var require_mse_player = __commonJS({
           if (err && err.name === "QuotaExceededError") {
             trimBufferOnQuota();
             queue.unshift(chunk);
-            if (!sourceBuffer.updating) {
-              drainQueue();
-            }
             return;
           }
           throw err;
@@ -43500,7 +43499,7 @@ function Lobby({
       emptyText: "No finished games yet.",
       onOpen: handleOpenGame
     }
-  ))), /* @__PURE__ */ import_react.default.createElement("section", { className: "lobby lobby__top" }, /* @__PURE__ */ import_react.default.createElement("div", { className: "lobby__hero" }, /* @__PURE__ */ import_react.default.createElement("p", { className: "eyebrow" }, "dignity.js v1.19.0 \xB7 decentralized demo"), /* @__PURE__ */ import_react.default.createElement("h1", null, "3D Chess on dignity.js"), /* @__PURE__ */ import_react.default.createElement("p", null, "Peer-to-peer chess over PeerJS signaling, scoped broadcast encryption, credential-derived signing keys, dual-signed resume links, and scalable spectator feeds via PeerGroup gossip."), /* @__PURE__ */ import_react.default.createElement("label", { className: "lobby__nickname", htmlFor: usernameInputId }, "Username", /* @__PURE__ */ import_react.default.createElement(
+  ))), /* @__PURE__ */ import_react.default.createElement("section", { className: "lobby lobby__top" }, /* @__PURE__ */ import_react.default.createElement("div", { className: "lobby__hero" }, /* @__PURE__ */ import_react.default.createElement("p", { className: "eyebrow" }, "dignity.js v1.20.0 \xB7 decentralized demo"), /* @__PURE__ */ import_react.default.createElement("h1", null, "3D Chess on dignity.js"), /* @__PURE__ */ import_react.default.createElement("p", null, "Peer-to-peer chess over PeerJS signaling, scoped broadcast encryption, credential-derived signing keys, dual-signed resume links, and scalable spectator feeds via PeerGroup gossip."), /* @__PURE__ */ import_react.default.createElement("label", { className: "lobby__nickname", htmlFor: usernameInputId }, "Username", /* @__PURE__ */ import_react.default.createElement(
     "input",
     {
       id: usernameInputId,

@@ -60,6 +60,33 @@ jobs:
           RUN_BROWSER_E2E: '1'
           CI: '1'
 
+  node-webrtc-contract:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node-webrtc-backend: [node-datachannel, werift]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Use Node.js 20.x
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20.x
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Node WebRTC peer (${{ matrix.node-webrtc-backend }})
+        run: npm i --no-save ${{ matrix.node-webrtc-backend }}
+
+      - name: Run Node WebRTC backend contract (${{ matrix.node-webrtc-backend }})
+        run: npm test -- tests/integration/node-webrtc-peer-contract.test.js --coverage=false --runInBand --forceExit
+        env:
+          RUN_NODE_WEBRTC_TESTS: '1'
+          NODE_WEBRTC_CONTRACT_BACKEND: ${{ matrix.node-webrtc-backend }}
+
   cloudflare-live:
     runs-on: ubuntu-latest
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
