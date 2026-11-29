@@ -1,5 +1,9 @@
 # Changelog
 
+## dignity.js 1.20.0
+
+Node WebRTC backend parity (#152): shared contract suite for **node-datachannel** and **werift** (`describe.each`, forced `backend`); backpressure via normalized `bufferedAmount` / low-threshold events and send high-water mark; chunk-layer loss/reorder fault tests; `getNodeWebRTCBackendStatus()` and clearer `NODE_WEBRTC_PEER_LIBRARY_MISSING` install text; CI matrix on Node 20 with `--forceExit` on the contract job; **node-datachannel** documented as reference backend.
+
 ## dignity.js 1.19.0
 
 Live browser AV pipeline (#159, #152): `AudioEncoder` Opus in `createBrowserCaptureSource` (`A0` track), `createWebCodecsAudioDecoder`, `createMsePlayer` (fMP4 append with `QuotaExceededError` trim), transport-backed playground capture over `WebRTCDataChannelTransport` + in-page peers. **RFC 8888** RTCP congestion feedback encode/decode and `rfc8888MetricsToReceiverReports`; **AV1 SVC** when `VideoEncoder.isConfigSupported` accepts `av01` with `scalabilityMode` (else simulcast); **WHIP RTP** H.264/Opus depacketization via `createWhipRtpFrameAssembler` wired into `createWhipIngest`.

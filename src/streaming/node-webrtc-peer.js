@@ -10,22 +10,239 @@ const NODE_WEBRTC_PEER_LIBRARY_MISSING = 'NODE_WEBRTC_PEER_LIBRARY_MISSING';
 const DEFAULT_ICE_SERVERS = ['stun:stun.l.google.com:19302'];
 const DATA_CHANNEL_LABEL = 'dignity-stream';
 const WHIP_DATA_CHANNEL_LABEL = 'dignity-ingest';
+const NODE_WEBRTC_BACKENDS_DOCS_URL =
+  'https://dignity.js.org/live-streaming-design.html#node-webrtc-backends';
+const DEFAULT_SEND_HIGH_WATER_MARK = 256 * 1024;
+const DEFAULT_BUFFERED_AMOUNT_LOW_THRESHOLD = 64 * 1024;
+const SCTP_DEFAULT_MAX_MESSAGE_BYTES = 65536;
+
+/**
+ * @param {'auto' | 'node-datachannel' | 'werift'} [requestedBackend]
+ * @param {string[]} tried
+ * @param {string} [detail]
+ */
+function formatNodeWebRTCPeerMissingMessage(requestedBackend, tried, detail) {
+  const reason = detail ? ` (${detail})` : '';
+  const docs = `See ${NODE_WEBRTC_BACKENDS_DOCS_URL} for the backend contract and reference.`;
+  const optional =
+    'Both `node-datachannel` (native libdatachannel) and `werift` (pure JavaScript) are optional peer dependencies.';
+  if (requestedBackend === 'node-datachannel') {
+    return (
+      `Node WebRTC backend node-datachannel is not installed${reason}. ` +
+      `${optional} Install it with: npm install node-datachannel. ${docs}`
+    );
+  }
+  if (requestedBackend === 'werift') {
+    return (
+      `Node WebRTC backend werift is not installed${reason}. ` +
+      `${optional} Install it with: npm install werift. ${docs}`
+    );
+  }
+  return (
+    `No optional Node WebRTC peer library is installed${reason}. ` +
+    `${optional} Install one or both:\n` +
+    `  npm install node-datachannel\n` +
+    `  npm install werift\n` +
+    `auto mode tries node-datachannel first, then werift. ${docs}`
+  );
+}
 
 class NodeWebRTCPeerLibraryMissingError extends Error {
   /**
    * @param {string[]} tried
    * @param {string} [detail]
+   * @param {'auto' | 'node-datachannel' | 'werift'} [requestedBackend]
    */
-  constructor(tried, detail) {
-    const pkgs = tried.length ? tried.join(' or ') : 'node-datachannel or werift';
-    const msg =
-      `No optional Node WebRTC peer library is installed (${detail || 'dynamic import failed'}). ` +
-      `Install one: npm install ${pkgs}`;
+  constructor(tried, detail, requestedBackend = 'auto') {
+    const msg = formatNodeWebRTCPeerMissingMessage(requestedBackend, tried, detail);
     super(msg);
     this.name = 'NodeWebRTCPeerLibraryMissingError';
     this.code = NODE_WEBRTC_PEER_LIBRARY_MISSING;
     this.triedPackages = tried;
+    this.requestedBackend = requestedBackend;
   }
+}
+
+/**
+ * @param {(id: string) => Promise<unknown>} [loadModule]
+ * @returns {Promise<{ installed: Record<string, boolean>, autoWouldSelect: string | null }>}
+ */
+async function getNodeWebRTCBackendStatus(loadModule = defaultLoadPeerModule) {
+  /** @type {Record<string, boolean>} */
+  const installed = { 'node-datachannel': false, werift: false };
+  for (const name of ['node-datachannel', 'werift']) {
+    try {
+      await loadModule(name);
+      installed[name] = true;
+    } catch {
+      installed[name] = false;
+    }
+  }
+  const autoWouldSelect = installed['node-datachannel']
+    ? 'node-datachannel'
+    : installed.werift
+      ? 'werift'
+      : null;
+  return { installed, autoWouldSelect };
+}
+
+/**
+ * @param {object} dc raw backend data channel
+ * @param {object} base binding from backend-specific bind
+ */
+function attachBufferedAmountApi(dc, base) {
+  let lowThreshold = 0;
+  /** @type {Set<() => void>} */
+  const lowHandlers = new Set();
+
+  const readBufferedAmount = () => {
+    if (dc && typeof dc.bufferedAmount === 'function') {
+      return dc.bufferedAmount();
+    }
+    if (dc && typeof dc.bufferedAmount === 'number') {
+      return dc.bufferedAmount;
+    }
+    return 0;
+  };
+
+  const notifyLowIfNeeded = () => {
+    const amount = readBufferedAmount();
+    if (amount <= lowThreshold) {
+      for (const handler of lowHandlers) {
+        try {
+          handler();
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+  };
+
+  const wireNativeLow = () => {
+    if (dc && typeof dc.onBufferedAmountLow === 'function') {
+      dc.onBufferedAmountLow(() => notifyLowIfNeeded());
+      return;
+    }
+    if (dc && dc.bufferedAmountLow && typeof dc.bufferedAmountLow.subscribe === 'function') {
+      dc.bufferedAmountLow.subscribe(() => notifyLowIfNeeded());
+      return;
+    }
+    if (dc && 'onbufferedamountlow' in dc) {
+      const prev = dc.onbufferedamountlow;
+      dc.onbufferedamountlow = (ev) => {
+        if (typeof prev === 'function') {
+          prev(ev);
+        }
+        notifyLowIfNeeded();
+      };
+    }
+  };
+
+  wireNativeLow();
+
+  return Object.assign(base, {
+    getBufferedAmount() {
+      return readBufferedAmount();
+    },
+    getBufferedAmountLowThreshold() {
+      return lowThreshold;
+    },
+    setBufferedAmountLowThreshold(value) {
+      const n = Math.max(0, Number(value) || 0);
+      lowThreshold = n;
+      if (dc && typeof dc.setBufferedAmountLowThreshold === 'function') {
+        dc.setBufferedAmountLowThreshold(n);
+      } else if (dc && 'bufferedAmountLowThreshold' in dc) {
+        dc.bufferedAmountLowThreshold = n;
+      }
+    },
+    onBufferedAmountLow(handler) {
+      if (typeof handler === 'function') {
+        lowHandlers.add(handler);
+      }
+    },
+    _notifyBufferedAmountLowForTests: notifyLowIfNeeded
+  });
+}
+
+/**
+ * @param {ReturnType<typeof attachBufferedAmountApi>} binding
+ * @param {number} highWaterMark
+ * @param {number} lowThreshold
+ */
+/**
+ * @param {object} dc
+ * @returns {boolean}
+ */
+function isDataChannelOpen(dc) {
+  if (!dc) {
+    return false;
+  }
+  if (typeof dc.isOpen === 'function') {
+    return dc.isOpen();
+  }
+  return dc.readyState === 'open';
+}
+
+/**
+ * @param {object} dcBinding
+ * @param {number} [timeoutMs]
+ */
+function waitForDataChannelBindingOpen(dcBinding, timeoutMs = 15000) {
+  if (typeof dcBinding.isOpen === 'function' && dcBinding.isOpen()) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error('Timed out waiting for data channel open'));
+    }, timeoutMs);
+    dcBinding.onOpen(() => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+}
+
+/**
+ * Poll until predicate or timeout (for contract tests and adapters).
+ * @param {() => boolean | Promise<boolean>} predicate
+ * @param {{ timeoutMs?: number, intervalMs?: number, label?: string }} [opts]
+ */
+async function pollUntil(predicate, opts = {}) {
+  const timeoutMs = opts.timeoutMs ?? 15000;
+  const intervalMs = opts.intervalMs ?? 25;
+  const label = opts.label ?? 'condition';
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    // eslint-disable-next-line no-await-in-loop
+    const ok = await predicate();
+    if (ok) {
+      return;
+    }
+    // eslint-disable-next-line no-await-in-loop
+    await new Promise((r) => setTimeout(r, intervalMs));
+  }
+  throw new Error(`Timed out waiting for ${label}`);
+}
+
+async function waitForSendBackpressure(binding, highWaterMark, lowThreshold) {
+  binding.setBufferedAmountLowThreshold(lowThreshold);
+  if (binding.getBufferedAmount() <= highWaterMark) {
+    return;
+  }
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error('Timed out waiting for data channel bufferedAmountLow'));
+    }, 30000);
+    const onLow = () => {
+      if (binding.getBufferedAmount() <= highWaterMark) {
+        clearTimeout(timer);
+        resolve();
+      }
+    };
+    binding.onBufferedAmountLow(onLow);
+    onLow();
+  });
 }
 
 /**
@@ -76,7 +293,9 @@ async function resolveNodeWebRTCBackend(options = {}) {
       errors.push(`${name}: ${err && err.message ? err.message : String(err)}`);
     }
   }
-  throw new NodeWebRTCPeerLibraryMissingError(preference, errors.join('; '));
+  const requested =
+    options.backend && options.backend !== 'auto' ? options.backend : 'auto';
+  throw new NodeWebRTCPeerLibraryMissingError(preference, errors.join('; '), requested);
 }
 
 /**
@@ -132,8 +351,15 @@ function createNodeDatachannelBackend(ndc) {
       });
     },
     bindDataChannel(dc) {
-      return {
+      return attachBufferedAmountApi(dc, {
+        isOpen() {
+          return isDataChannelOpen(dc);
+        },
         onOpen(handler) {
+          if (isDataChannelOpen(dc)) {
+            queueMicrotask(() => handler());
+            return;
+          }
           dc.onOpen(handler);
         },
         onMessage(handler) {
@@ -155,7 +381,7 @@ function createNodeDatachannelBackend(ndc) {
             dc.close();
           }
         }
-      };
+      });
     },
     waitForLocalDescription(peer, expectedType, timeoutMs = 15000) {
       return new Promise((resolve, reject) => {
@@ -182,15 +408,7 @@ function createNodeDatachannelBackend(ndc) {
       });
     },
     waitForOpen(dcBinding, timeoutMs = 15000) {
-      return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => {
-          reject(new Error('Timed out waiting for data channel open'));
-        }, timeoutMs);
-        dcBinding.onOpen(() => {
-          clearTimeout(timer);
-          resolve();
-        });
-      });
+      return waitForDataChannelBindingOpen(dcBinding, timeoutMs);
     }
   };
 }
@@ -213,12 +431,20 @@ function createWeriftBackend(werift) {
       }));
       const pc = new RTCPeerConnection({ iceServers: ice });
       const channelWaiters = [];
-      pc.ondatachannel = (ev) => {
-        for (const w of channelWaiters) {
-          w(ev.channel);
+      /** @type {object[]} */
+      const pendingRemoteChannels = [];
+      const deliverIncomingChannel = (ev) => {
+        const ch = ev && ev.channel ? ev.channel : ev;
+        if (channelWaiters.length > 0) {
+          for (const w of channelWaiters) {
+            w(ch);
+          }
+          channelWaiters.length = 0;
+          return;
         }
-        channelWaiters.length = 0;
+        pendingRemoteChannels.push(ch);
       };
+      pc.ondatachannel = deliverIncomingChannel;
       return {
         raw: pc,
         onLocalDescription(handler) {
@@ -240,6 +466,10 @@ function createWeriftBackend(werift) {
           };
         },
         onDataChannel(handler) {
+          if (pendingRemoteChannels.length > 0) {
+            handler(pendingRemoteChannels.shift());
+            return;
+          }
           channelWaiters.push(handler);
         },
         setRemoteDescription(sdp, type) {
@@ -259,23 +489,33 @@ function createWeriftBackend(werift) {
       };
     },
     wireSignaling(peerA, peerB) {
-      peerA.raw.onicecandidate = (ev) => {
-        if (ev.candidate) {
-          peerB.addRemoteCandidate(ev.candidate.candidate, ev.candidate.sdpMid || '0');
+      const forwardCandidate = (source, target) => (ev) => {
+        if (ev && ev.candidate) {
+          target.addRemoteCandidate(ev.candidate.candidate, ev.candidate.sdpMid || '0');
         }
       };
-      peerB.raw.onicecandidate = (ev) => {
-        if (ev.candidate) {
-          peerA.addRemoteCandidate(ev.candidate.candidate, ev.candidate.sdpMid || '0');
-        }
-      };
+      peerA.raw.onicecandidate = forwardCandidate(peerA, peerB);
+      peerB.raw.onicecandidate = forwardCandidate(peerB, peerA);
       peerA.raw.ontrack = () => {};
       peerB.raw.ontrack = () => {};
     },
     bindDataChannel(dc) {
-      return {
+      return attachBufferedAmountApi(dc, {
+        isOpen() {
+          return isDataChannelOpen(dc);
+        },
         onOpen(handler) {
-          dc.onopen = () => handler();
+          if (isDataChannelOpen(dc)) {
+            queueMicrotask(() => handler());
+            return;
+          }
+          const prev = dc.onopen;
+          dc.onopen = (ev) => {
+            if (typeof prev === 'function') {
+              prev(ev);
+            }
+            handler();
+          };
         },
         onMessage(handler) {
           dc.onmessage = (ev) => {
@@ -302,7 +542,7 @@ function createWeriftBackend(werift) {
         close() {
           dc.close();
         }
-      };
+      });
     },
     waitForLocalDescription(peer, expectedType, timeoutMs = 15000) {
       return new Promise((resolve, reject) => {
@@ -333,15 +573,7 @@ function createWeriftBackend(werift) {
       });
     },
     waitForOpen(dcBinding, timeoutMs = 15000) {
-      return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => {
-          reject(new Error('Timed out waiting for data channel open'));
-        }, timeoutMs);
-        dcBinding.onOpen(() => {
-          clearTimeout(timer);
-          resolve();
-        });
-      });
+      return waitForDataChannelBindingOpen(dcBinding, timeoutMs);
     }
   };
 }
@@ -482,6 +714,13 @@ class NodeWebRTCNetworkAdapter extends EventEmitter {
     if (!binding) {
       throw new Error(`Not connected to peer ${peerId}`);
     }
+    if (typeof binding.getBufferedAmount === 'function') {
+      await waitForSendBackpressure(
+        binding,
+        this._factory.sendHighWaterMark,
+        this._factory.bufferedAmountLowThreshold
+      );
+    }
     binding.sendString(encodeWireEnvelope(message));
   }
 
@@ -507,6 +746,9 @@ class NodeWebRTCPeerFactory {
   constructor(backend, options = {}) {
     this.backend = backend;
     this.iceServers = options.iceServers || DEFAULT_ICE_SERVERS;
+    this.sendHighWaterMark = options.sendHighWaterMark ?? DEFAULT_SEND_HIGH_WATER_MARK;
+    this.bufferedAmountLowThreshold =
+      options.bufferedAmountLowThreshold ?? DEFAULT_BUFFERED_AMOUNT_LOW_THRESHOLD;
     /** @type {Map<string, NodeWebRTCNetworkAdapter>} */
     this._adapters = new Map();
     /** @type {Map<string, Promise<void>>} */
@@ -628,6 +870,11 @@ class NodeWebRTCPeerFactory {
       const answer = await peerAnswer.raw.createAnswer();
       await peerAnswer.raw.setLocalDescription(answer);
       await peerOffer.setRemoteDescription(answer.sdp, answer.type);
+      await pollUntil(
+        () =>
+          typeof offerDcRaw.readyState === 'string' ? offerDcRaw.readyState === 'open' : false,
+        { timeoutMs: 15000, label: 'werift offer data channel open' }
+      ).catch(() => undefined);
     }
 
     const remoteDcRaw = await remoteDcPromise;
@@ -652,6 +899,25 @@ class NodeWebRTCPeerFactory {
     for (const peer of this._peerConnections) {
       if (peer && typeof peer.close === 'function') {
         peer.close();
+      }
+      const raw = peer && peer.raw;
+      if (raw) {
+        try {
+          if ('onicecandidate' in raw) {
+            raw.onicecandidate = null;
+          }
+          if ('ondatachannel' in raw) {
+            raw.ondatachannel = null;
+          }
+          if ('onnegotiationneeded' in raw) {
+            raw.onnegotiationneeded = null;
+          }
+          if (typeof raw.close === 'function' && raw !== peer) {
+            raw.close();
+          }
+        } catch {
+          /* ignore shutdown errors */
+        }
       }
     }
     this._adapters.clear();
@@ -714,6 +980,10 @@ function createFakeNodeWebRTCBackend() {
     },
     wireSignaling() {},
     bindDataChannel(dc) {
+      let fakeBuffered = 0;
+      /** @type {Set<() => void>} */
+      const lowHandlers = new Set();
+      let lowThreshold = 0;
       const binding = {
         _onMessage: null,
         onOpen(handler) {
@@ -723,11 +993,40 @@ function createFakeNodeWebRTCBackend() {
           binding._onMessage = handler;
         },
         onClose() {},
+        getBufferedAmount() {
+          return fakeBuffered;
+        },
+        getBufferedAmountLowThreshold() {
+          return lowThreshold;
+        },
+        setBufferedAmountLowThreshold(value) {
+          lowThreshold = Math.max(0, Number(value) || 0);
+        },
+        onBufferedAmountLow(handler) {
+          if (typeof handler === 'function') {
+            lowHandlers.add(handler);
+          }
+        },
         sendString(text) {
           const peerId = dc._peerId;
           const remoteId = dc._remoteId;
-          if (peerId && remoteId) {
-            deliver(peerId, remoteId, text);
+          const bytes = Buffer.byteLength(text, 'utf8');
+          fakeBuffered += bytes;
+          const flush = () => {
+            if (peerId && remoteId) {
+              deliver(peerId, remoteId, text);
+            }
+            fakeBuffered = Math.max(0, fakeBuffered - bytes);
+            if (fakeBuffered <= lowThreshold) {
+              for (const h of lowHandlers) {
+                h();
+              }
+            }
+          };
+          if (dc._slowSend) {
+            setTimeout(flush, dc._slowSend);
+          } else {
+            setImmediate(flush);
           }
         },
         sendBinary() {},
@@ -769,15 +1068,23 @@ function createFakeNodeWebRTCBackend() {
 
 module.exports = {
   NODE_WEBRTC_PEER_LIBRARY_MISSING,
+  NODE_WEBRTC_BACKENDS_DOCS_URL,
+  DEFAULT_SEND_HIGH_WATER_MARK,
+  DEFAULT_BUFFERED_AMOUNT_LOW_THRESHOLD,
+  SCTP_DEFAULT_MAX_MESSAGE_BYTES,
   NodeWebRTCPeerLibraryMissingError,
   NodeWebRTCPeerFactory,
   NodeWebRTCNetworkAdapter,
   createNodeWebRTCPeerFactory,
   resolveNodeWebRTCBackend,
+  getNodeWebRTCBackendStatus,
   createFakeNodeWebRTCBackend,
   createNodeDatachannelBackend,
   decodeWireEnvelope,
   decodeIngestFrameMessage,
   WHIP_DATA_CHANNEL_LABEL,
-  DATA_CHANNEL_LABEL
+  DATA_CHANNEL_LABEL,
+  waitForSendBackpressure,
+  pollUntil,
+  waitForDataChannelBindingOpen
 };

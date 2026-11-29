@@ -262,6 +262,34 @@ Feasibility argument: 10M **concurrent** viewers implies ~6 relay hops at degree
 
 ---
 
+## Node WebRTC backends {#node-webrtc-backends}
+
+**v1.20.0** adds a shared **backend contract** exercised by `tests/integration/node-webrtc-peer-contract.test.js` (`RUN_NODE_WEBRTC_TESTS=1`). CI installs one optional peer per matrix row (`node-datachannel` or `werift`) with `npm i --no-save` and runs the same suite with `NODE_WEBRTC_CONTRACT_BACKEND` set. The job passes **`--forceExit`** to Jest because native SCTP stacks can keep handles open briefly after `factory.close()`; normal `npm test` does not use `forceExit`.
+
+### Install
+
+| Backend | Command | Role |
+|---------|---------|------|
+| **node-datachannel** (reference) | `npm install node-datachannel` | Native libdatachannel (MPL-2.0) |
+| **werift** | `npm install werift` | Pure JavaScript WebRTC (MIT) |
+
+Both are optional `peerDependencies`. **`auto`** (default) tries `node-datachannel` first, then `werift`. Use `getNodeWebRTCBackendStatus()` to see what is installed without throwing. Missing libraries raise `NODE_WEBRTC_PEER_LIBRARY_MISSING` with install commands and this doc link.
+
+### Contract
+
+Adapters must: connect/open SCTP data channels, round-trip signed chunks with `verifyMediaChunk`, preserve chunk order under load, honor normalized `bufferedAmount` / `bufferedAmountLowThreshold` / low events on send backpressure, and match fault-injection semantics for tampered signatures, sequence gaps, and keyframe recovery. SCTP itself is reliable and ordered; loss/reorder tests inject faults **above** SCTP at the chunk transport layer.
+
+### Known differences (from contract tests)
+
+| Area | node-datachannel (reference) | werift |
+|------|------------------------------|--------|
+| Large signed chunk payload in one message | ~48 KiB raw payload (~SCTP negotiated max) | ~8 KiB raw payload (stricter `assertSendableMessageSize` on UTF-8 wire size) |
+| `bufferedAmountLow` delivery | libdatachannel `onBufferedAmountLow` | W3C `onbufferedamountlow` |
+| Open handler if channel already open | `isOpen()` + microtask | `readyState === 'open'` + microtask |
+| Jest shutdown after suite | occasional open handles; CI uses `--forceExit` on contract job only | same |
+
+---
+
 ## References
 
 - [WebCodecs](https://www.w3.org/TR/webcodecs/)
