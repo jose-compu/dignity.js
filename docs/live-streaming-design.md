@@ -266,6 +266,8 @@ Feasibility argument: 10M **concurrent** viewers implies ~6 relay hops at degree
 
 **v1.20.0** adds a shared **backend contract** exercised by `tests/integration/node-webrtc-peer-contract.test.js` (`RUN_NODE_WEBRTC_TESTS=1`). CI installs one optional peer per matrix row (`node-datachannel` or `werift`) with `npm i --no-save` and runs the same suite with `NODE_WEBRTC_CONTRACT_BACKEND` set. The job passes **`--forceExit`** to Jest because native SCTP stacks can keep handles open briefly after `factory.close()`; normal `npm test` does not use `forceExit`.
 
+**v1.21.0** adds **SCTP message fragmentation** on the adapter binding: logical messages larger than a per-backend single-send limit are split with a compact binary header (message id, index, count) and reassembled on receive, with bounded buffers and overflow errors. `getMaxLogicalMessageBytes()` reports the same cap on both backends (default 384 KiB UTF-8 wire, sized for ~256 KiB raw signed chunk payloads after base64).
+
 ### Install
 
 | Backend | Command | Role |
@@ -283,7 +285,8 @@ Adapters must: connect/open SCTP data channels, round-trip signed chunks with `v
 
 | Area | node-datachannel (reference) | werift |
 |------|------------------------------|--------|
-| Large signed chunk payload in one message | ~48 KiB raw payload (~SCTP negotiated max) | ~8 KiB raw payload (stricter `assertSendableMessageSize` on UTF-8 wire size) |
+| Effective logical message size (signed chunks) | **Same on both** — `getMaxLogicalMessageBytes()` (default 384 KiB wire; ~256 KiB raw payload target) via fragmentation | same |
+| Native per-send limit (before fragmentation) | ~48 KiB per SCTP datagram | ~8 KiB (`assertSendableMessageSize`) |
 | `bufferedAmountLow` delivery | libdatachannel `onBufferedAmountLow` | W3C `onbufferedamountlow` |
 | Open handler if channel already open | `isOpen()` + microtask | `readyState === 'open'` + microtask |
 | Jest shutdown after suite | occasional open handles; CI uses `--forceExit` on contract job only | same |

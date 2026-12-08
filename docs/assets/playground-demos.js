@@ -2006,7 +2006,7 @@ const budgets = assignRelayChildren({ peers, forwardLayerBps: forwardBps, maxDeg
     id: 'stream-webcodecs-capture',
     group: 'v117',
     title: 'WebCodecs camera capture',
-    description: 'v1.20.0 (#152 #159): capture → WebRTCDataChannelTransport between in-page peers → verify → WebCodecs decode (MSE fallback when decode missing).',
+    description: 'v1.21.0 (#152 #159): capture → WebRTCDataChannelTransport between in-page peers → verify → WebCodecs decode (MSE fallback when decode missing).',
     code: `const {
   deriveKeyPairFromCredentials,
   keyPairToPublicBundle,

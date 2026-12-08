@@ -4,7 +4,11 @@ Practical guide for running dignity.js in production: signaling, NAT traversal, 
 
 See also: [browser-compatibility.md](./browser-compatibility.md), [api-stability.md](./api-stability.md), [threat-model.md](./threat-model.md), [PeerJS ICE/TURN](./browser-compatibility.md#peerjs-ice-turn).
 
-**Live streaming (experimental):** v1.4.0 shipped the signaling bus and data-channel transport; v1.5.0 added sealed `private-single` and `private-list` media chunks; v1.6.0 adds `combined` private layers and sender-key epoch rotation when a recipient is removed; **v1.9.0** completes Node origin framing (Annex-B/fMP4 stdout parsing, `timestampMs`/`keyframe` on chunks); **v1.12.0** adds simulcast origin publish and **v1.11.0** adds signed `rendition` ladders (chunk v3), receiver reports, bandwidth estimator, and hysteresis layer selector while file ingest stays fixed slices when ffmpeg is absent; **v1.18.0** adds optional native Node WebRTC peer (`createNodeWebRTCPeerFactory`, `createNodeStreamOrigin({ webrtc })` — install `node-datachannel` or `werift` separately); **v1.20.0** adds a shared backend contract, `getNodeWebRTCBackendStatus`, send backpressure, and CI matrix (see [Node WebRTC backends](./live-streaming-design.md#node-webrtc-backends)); **v1.17.0** adds browser WebCodecs capture (`createBrowserCaptureSource`, `createWebCodecsDecoder`); **v1.16.0** adds capacity-aware relay child assignment (`assignRelayChildren`, `runScaleSimulation` `childAssignment: 'capacity'`); **v1.15.0** adds PeerGroup stream chunk signaling stress (`npm run stress:stream-chunks`); **v1.14.0** adds `runScaleSimulation` (seeded topology/repair/stall JSON — not live 10M WebRTC). The full browser media path remains experimental — treat relays and chunk verification like any other untrusted peer input ([#152](https://github.com/jose-compu/dignity.js/issues/152)). Monitor chunk signature failures and relay fan-out depth the same way you watch `securityerror` and peer churn.
+### Node WebRTC backends (experimental)
+
+Optional `createNodeWebRTCPeerFactory` on `dignity.js/node` (install `node-datachannel` and/or `werift` separately). **v1.21.0** applies SCTP **message fragmentation** on the adapter binding so both stacks expose the same `getMaxLogicalMessageBytes()` (default 384 KiB UTF-8 wire). Underneath, native per-send limits remain roughly **48 KiB** (node-datachannel) and **8 KiB** (werift). Details: [Node WebRTC backends](./live-streaming-design.md#node-webrtc-backends).
+
+**Live streaming (experimental):** v1.4.0 shipped the signaling bus and data-channel transport; v1.5.0 added sealed `private-single` and `private-list` media chunks; v1.6.0 adds `combined` private layers and sender-key epoch rotation when a recipient is removed; **v1.9.0** completes Node origin framing (Annex-B/fMP4 stdout parsing, `timestampMs`/`keyframe` on chunks); **v1.12.0** adds simulcast origin publish and **v1.11.0** adds signed `rendition` ladders (chunk v3), receiver reports, bandwidth estimator, and hysteresis layer selector while file ingest stays fixed slices when ffmpeg is absent; **v1.18.0** adds optional native Node WebRTC peer (`createNodeWebRTCPeerFactory`, `createNodeStreamOrigin({ webrtc })` — install `node-datachannel` or `werift` separately); **v1.20.0** adds a shared backend contract, `getNodeWebRTCBackendStatus`, send backpressure, and CI matrix; **v1.21.0** adds SCTP message fragmentation so both backends share the same logical message size (see [Node WebRTC backends](./live-streaming-design.md#node-webrtc-backends)); **v1.17.0** adds browser WebCodecs capture (`createBrowserCaptureSource`, `createWebCodecsDecoder`); **v1.16.0** adds capacity-aware relay child assignment (`assignRelayChildren`, `runScaleSimulation` `childAssignment: 'capacity'`); **v1.15.0** adds PeerGroup stream chunk signaling stress (`npm run stress:stream-chunks`); **v1.14.0** adds `runScaleSimulation` (seeded topology/repair/stall JSON — not live 10M WebRTC). The full browser media path remains experimental — treat relays and chunk verification like any other untrusted peer input ([#152](https://github.com/jose-compu/dignity.js/issues/152)). Monitor chunk signature failures and relay fan-out depth the same way you watch `securityerror` and peer churn.
 
 ## Deployment checklist
 
@@ -87,6 +91,46 @@ Defaults from `DEFAULT_SECURITY_OPTIONS`:
 | `banDurationMs` | 48h | Auto-ban on bad signature/PoW; tune per threat model |
 | `signingEnabled` | true | Keep enabled |
 | `encryptionEnabled` | true | Keep enabled; scope passwords per game/room |
+
+### Rate-limit tuning
+
+Knobs are set on `new DignityP2P({ security: { ... } })` unless noted. Defaults are wired in [`src/core/dignity-p2p.js`](../src/core/dignity-p2p.js) and [`src/security/message-security-service.js`](../src/security/message-security-service.js). There is no separate config file.
+
+| Knob | Default | What it does |
+|------|---------|----------------|
+| `gossipPublishMinIntervalMs` | `0` (off) | Per-group minimum interval between `publishToPeerGroup` calls; rejects with `GOSSIP_RATE_LIMIT` when exceeded |
+| `maxSeenGossipIds` | `100000` | Cap on dedup cache entries; oldest evicted when over limit |
+| `gossipIdTtlMs` | `5 * 60 * 1000` | How long a gossip id stays in the dedup set |
+| `peerGroupFanout` | `3` | Gossip peers selected per hop (override per `joinPeerGroup`) |
+| `peerGroupMaxActivePeers` | `8` | Soft cap on active peers tracked per group |
+| `gossipMaxHops` | `64` | TTL for gossip relay hops |
+| `globalMaxOpenConnections` | `32` | Node-wide open mesh connections; excess peers trimmed LRU-style |
+| `maxAppliedOperations` | `50000` | Cap on applied op id cache (tamper/replay dedup) |
+| `banDurationMs` | `48h` | Automatic ban length after invalid signature/PoW |
+| `powEnabled` / `powSteps` / `powTargetMs` | on / `22` / `1000` | Sloth VDF proof-of-work on outbound envelopes; calibrate with `RUN_POW_CALIBRATE=1 npm run test:pow-calibrate` |
+| `createPeerJSNetworkAdapter({ maxOpenConnections })` | adapter-specific | Caps simultaneous PeerJS data channels (not set on `DignityP2P` itself) |
+
+**Deployment sizing**
+
+| Profile | `gossipPublishMinIntervalMs` | `globalMaxOpenConnections` | `peerGroupFanout` | `maxSeenGossipIds` | PoW |
+|---------|------------------------------|----------------------------|-------------------|--------------------|-----|
+| Small (demos, &lt;20 peers) | `0` | `16–32` | `3` (default) | default | default (~1s) |
+| Medium (tens of rooms, hundreds of peers) | `50–200` on hot groups | `32–64` | `3–5` | `50000–100000` | keep `powTargetMs: 1000`; lower `powSteps` only after calibrate |
+| Large (CQRS tiered + bulk relays) | `100–500` on publisher groups | `64+` with tiered roles | `5–8` on publisher join | `100000` | stricter PoW on public join endpoints; monitor `securityerror` |
+
+**Metrics to watch**
+
+- `node.getPeerGroupStats()` — `seenGossipCount`, `openConnectionCount`, `globalMaxOpenConnections`
+- Events: `securityerror`, `peerbanned`, `warning` with gossip/rate subtypes
+- Publish failures with `code: 'GOSSIP_RATE_LIMIT'`
+
+**Symptoms**
+
+| Too strict | Too loose |
+|------------|-----------|
+| Frequent `GOSSIP_RATE_LIMIT` on legitimate publishers | High `seenGossipCount` churn, CPU spent on duplicate gossip |
+| Peers cannot mesh (`globalMaxOpenConnections` trim) | Many open channels, memory and SCTP pressure |
+| Users timeout on join (heavy PoW) | `securityerror` / ban storms from spam |
 
 ### Identity and cold recovery
 
