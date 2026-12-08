@@ -1,5 +1,9 @@
 # Changelog
 
+## dignity.js 1.21.0
+
+Node WebRTC message fragmentation (#152): large logical messages are split on the adapter binding so **node-datachannel** and **werift** share the same effective cap (`getMaxLogicalMessageBytes`, default 384 KiB UTF-8 wire — targets ~256 KiB raw signed chunk payloads); bounded reassembly with overflow errors. Production runbook: **Rate-limit tuning** section (#95). Site roadmap refreshed for v1.21.0.
+
 ## dignity.js 1.20.0
 
 Node WebRTC backend parity (#152): shared contract suite for **node-datachannel** and **werift** (`describe.each`, forced `backend`); backpressure via normalized `bufferedAmount` / low-threshold events and send high-water mark; chunk-layer loss/reorder fault tests; `getNodeWebRTCBackendStatus()` and clearer `NODE_WEBRTC_PEER_LIBRARY_MISSING` install text; CI matrix on Node 20 with `--forceExit` on the contract job; **node-datachannel** documented as reference backend.

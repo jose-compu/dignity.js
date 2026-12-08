@@ -134,6 +134,7 @@ declare module 'dignity.js/node' {
 
   export class NodeWebRTCPeerFactory {
     backend: { name: string };
+    getMaxLogicalMessageBytes(): number;
     createWhipPeerFactory(): (
       offerSdp: string,
       ctx: { resourceId: string }
@@ -147,11 +148,22 @@ declare module 'dignity.js/node' {
     autoWouldSelect: string | null;
   }>;
 
+  export const NODE_WEBRTC_MAX_MESSAGE_BYTES: number;
+  export const NODE_WEBRTC_MESSAGE_TOO_LARGE: string;
+  export const NODE_WEBRTC_REASSEMBLY_OVERFLOW: string;
+  export const NODE_WEBRTC_FRAGMENT_MALFORMED: string;
+
   export function createNodeWebRTCPeerFactory(options?: {
     backend?: 'auto' | 'node-datachannel' | 'werift';
     iceServers?: string[];
     sendHighWaterMark?: number;
     bufferedAmountLowThreshold?: number;
+    maxMessageBytes?: number;
+    perSendMaxBytes?: number;
+    reassemblyMaxMessages?: number;
+    reassemblyMaxBytes?: number;
+    reassemblyTimeoutMs?: number;
+    onReassemblyError?: (error: Error) => void;
     loadModule?: (id: string) => Promise<unknown>;
     testBackend?: unknown;
   }): Promise<NodeWebRTCPeerFactory>;

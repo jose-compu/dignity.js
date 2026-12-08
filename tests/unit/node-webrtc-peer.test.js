@@ -1,10 +1,18 @@
 const {
   NODE_WEBRTC_PEER_LIBRARY_MISSING,
   NODE_WEBRTC_BACKENDS_DOCS_URL,
+  NODE_WEBRTC_MESSAGE_TOO_LARGE,
+  NODE_WEBRTC_REASSEMBLY_OVERFLOW,
+  NODE_WEBRTC_FRAGMENT_MALFORMED,
+  NODE_WEBRTC_MAX_MESSAGE_BYTES,
   NodeWebRTCPeerLibraryMissingError,
   createNodeWebRTCPeerFactory,
   createFakeNodeWebRTCBackend,
-  getNodeWebRTCBackendStatus
+  getNodeWebRTCBackendStatus,
+  buildFragmentFrame,
+  parseFragmentFrame,
+  createFragmentReassembler,
+  maxFragmentPayloadBytes
 } = require('../../src/streaming/node-webrtc-peer');
 const { createWebRTCDataChannelTransport: createTransport } = require('../../src/streaming/webrtc-stream-signaling');
 const { createSignedMediaChunk } = require('../../src/streaming/media-chunk');
@@ -149,6 +157,73 @@ describe('node WebRTC peer factory', () => {
 
     transportOrigin.destroy();
     transportViewer.destroy();
+    await factory.close();
+  });
+});
+
+describe('node WebRTC message fragmentation', () => {
+  test('parseFragmentFrame and buildFragmentFrame round trip', () => {
+    const payload = Buffer.from('hello-chunk-payload');
+    const frame = buildFragmentFrame(42, 1, 3, payload);
+    const parsed = parseFragmentFrame(frame);
+    expect(parsed).toMatchObject({ messageId: 42, index: 1, count: 3 });
+    expect(parsed.payload.toString()).toBe(payload.toString());
+    expect(parseFragmentFrame(Buffer.from([0, 1, 2]))).toBeNull();
+  });
+
+  test('reassembler rejects malformed and duplicate fragments', () => {
+    const completed = [];
+    const errors = [];
+    const reassembler = createFragmentReassembler({
+      reassemblyMaxMessages: 4,
+      reassemblyMaxBytes: 1024 * 1024,
+      onComplete: (utf8) => completed.push(utf8),
+      onError: (err) => errors.push(err)
+    });
+    reassembler.ingest(buildFragmentFrame(1, 0, 2, Buffer.from('ab')));
+    reassembler.ingest(buildFragmentFrame(1, 0, 2, Buffer.from('cd')));
+    expect(completed).toHaveLength(0);
+    reassembler.ingest(buildFragmentFrame(1, 1, 2, Buffer.from('ef')));
+    expect(completed).toEqual(['abef']);
+    reassembler.ingest(Buffer.from('not-a-frame'));
+    expect(errors.some((e) => e.code === NODE_WEBRTC_FRAGMENT_MALFORMED)).toBe(true);
+  });
+
+  test('reassembler enforces buffer limits', () => {
+    const errors = [];
+    const reassembler = createFragmentReassembler({
+      reassemblyMaxMessages: 1,
+      reassemblyMaxBytes: 32,
+      onComplete: () => {},
+      onError: (err) => errors.push(err)
+    });
+    reassembler.ingest(buildFragmentFrame(9, 0, 2, Buffer.alloc(20)));
+    reassembler.ingest(buildFragmentFrame(10, 0, 2, Buffer.alloc(20)));
+    expect(errors.some((e) => e.code === NODE_WEBRTC_REASSEMBLY_OVERFLOW)).toBe(true);
+  });
+
+  test('fake backend fragments large envelopes and rejects oversize', async () => {
+    const fake = createFakeNodeWebRTCBackend();
+    const factory = await createNodeWebRTCPeerFactory({
+      testBackend: fake,
+      perSendMaxBytes: 512
+    });
+    expect(factory.getMaxLogicalMessageBytes()).toBe(NODE_WEBRTC_MAX_MESSAGE_BYTES);
+    const a = await factory.createNetworkAdapter('big-a');
+    const b = await factory.createNetworkAdapter('big-b');
+    await a.connectToPeer('big-b');
+    const received = [];
+    b.onMessage((msg) => received.push(msg));
+    const huge = 'x'.repeat(600);
+    expect(maxFragmentPayloadBytes(512)).toBeLessThan(600);
+    await a.send('big-b', { bulk: huge });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(received).toHaveLength(1);
+    expect(received[0]).toMatchObject({ bulk: huge });
+    const over = Buffer.alloc(NODE_WEBRTC_MAX_MESSAGE_BYTES + 8).fill(97).toString();
+    await expect(a.send('big-b', { over })).rejects.toMatchObject({
+      code: NODE_WEBRTC_MESSAGE_TOO_LARGE
+    });
     await factory.close();
   });
 });

@@ -15,6 +15,23 @@ const NODE_WEBRTC_BACKENDS_DOCS_URL =
 const DEFAULT_SEND_HIGH_WATER_MARK = 256 * 1024;
 const DEFAULT_BUFFERED_AMOUNT_LOW_THRESHOLD = 64 * 1024;
 const SCTP_DEFAULT_MAX_MESSAGE_BYTES = 65536;
+// Logical UTF-8 wire cap per message (fits ~256 KiB raw payload after base64 in signed chunks).
+const NODE_WEBRTC_MAX_MESSAGE_BYTES = 384 * 1024;
+const NODE_WEBRTC_MESSAGE_TOO_LARGE = 'NODE_WEBRTC_MESSAGE_TOO_LARGE';
+const NODE_WEBRTC_REASSEMBLY_OVERFLOW = 'NODE_WEBRTC_REASSEMBLY_OVERFLOW';
+const NODE_WEBRTC_FRAGMENT_MALFORMED = 'NODE_WEBRTC_FRAGMENT_MALFORMED';
+const FRAGMENT_MAGIC_0 = 0x44;
+const FRAGMENT_MAGIC_1 = 0x46;
+const FRAGMENT_HEADER_VERSION = 1;
+const FRAGMENT_HEADER_SIZE = 11;
+const DEFAULT_REASSEMBLY_MAX_MESSAGES = 32;
+const DEFAULT_REASSEMBLY_MAX_BYTES = 4 * 1024 * 1024;
+const DEFAULT_REASSEMBLY_TIMEOUT_MS = 30000;
+const BACKEND_PER_SEND_MAX_BYTES = {
+  'node-datachannel': 48 * 1024,
+  werift: 8 * 1024,
+  fake: 48 * 1024
+};
 
 /**
  * @param {'auto' | 'node-datachannel' | 'werift'} [requestedBackend]
@@ -84,6 +101,250 @@ async function getNodeWebRTCBackendStatus(loadModule = defaultLoadPeerModule) {
       ? 'werift'
       : null;
   return { installed, autoWouldSelect };
+}
+
+/**
+ * @param {string} backendName
+ * @param {number} [overridePerSendMax]
+ */
+function resolvePerSendMaxBytes(backendName, overridePerSendMax) {
+  if (typeof overridePerSendMax === 'number' && overridePerSendMax > FRAGMENT_HEADER_SIZE) {
+    return overridePerSendMax;
+  }
+  return BACKEND_PER_SEND_MAX_BYTES[backendName] || 8 * 1024;
+}
+
+function maxFragmentPayloadBytes(perSendMax) {
+  return Math.max(1, perSendMax - FRAGMENT_HEADER_SIZE);
+}
+
+let _nextFragmentMessageId = 1;
+
+/**
+ * @param {number} messageId
+ * @param {number} index
+ * @param {number} count
+ * @param {Buffer} payload
+ */
+function buildFragmentFrame(messageId, index, count, payload) {
+  const frame = Buffer.allocUnsafe(FRAGMENT_HEADER_SIZE + payload.length);
+  frame[0] = FRAGMENT_MAGIC_0;
+  frame[1] = FRAGMENT_MAGIC_1;
+  frame[2] = FRAGMENT_HEADER_VERSION;
+  frame.writeUInt32BE(messageId >>> 0, 3);
+  frame.writeUInt16BE(index & 0xffff, 7);
+  frame.writeUInt16BE(count & 0xffff, 9);
+  payload.copy(frame, FRAGMENT_HEADER_SIZE);
+  return frame;
+}
+
+/**
+ * @param {Buffer} buf
+ */
+function parseFragmentFrame(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < FRAGMENT_HEADER_SIZE) {
+    return null;
+  }
+  if (buf[0] !== FRAGMENT_MAGIC_0 || buf[1] !== FRAGMENT_MAGIC_1 || buf[2] !== FRAGMENT_HEADER_VERSION) {
+    return null;
+  }
+  const messageId = buf.readUInt32BE(3);
+  const index = buf.readUInt16BE(7);
+  const count = buf.readUInt16BE(9);
+  if (count < 1 || index >= count) {
+    return null;
+  }
+  const payload = buf.subarray(FRAGMENT_HEADER_SIZE);
+  return { messageId, index, count, payload };
+}
+
+/**
+ * @param {object} opts
+ * @param {(utf8: string) => void} opts.onComplete
+ * @param {(err: Error) => void} opts.onError
+ * @param {() => number} [opts.now]
+ */
+function createFragmentReassembler(opts) {
+  const maxMessages =
+    typeof opts.reassemblyMaxMessages === 'number'
+      ? opts.reassemblyMaxMessages
+      : DEFAULT_REASSEMBLY_MAX_MESSAGES;
+  const maxBytes =
+    typeof opts.reassemblyMaxBytes === 'number' ? opts.reassemblyMaxBytes : DEFAULT_REASSEMBLY_MAX_BYTES;
+  const timeoutMs =
+    typeof opts.reassemblyTimeoutMs === 'number'
+      ? opts.reassemblyTimeoutMs
+      : DEFAULT_REASSEMBLY_TIMEOUT_MS;
+  const now = opts.now || (() => Date.now());
+  /** @type {Map<number, { count: number, parts: Map<number, Buffer>, bytes: number, startedAt: number }>} */
+  const inflight = new Map();
+  let totalBytes = 0;
+
+  const dropMessage = (messageId, code, detail) => {
+    const entry = inflight.get(messageId);
+    if (entry) {
+      totalBytes -= entry.bytes;
+      inflight.delete(messageId);
+    }
+    const error = new Error(detail || code);
+    error.code = code;
+    opts.onError(error);
+  };
+
+  const pruneExpired = () => {
+    const t = now();
+    for (const [messageId, entry] of inflight.entries()) {
+      if (t - entry.startedAt > timeoutMs) {
+        dropMessage(messageId, NODE_WEBRTC_REASSEMBLY_OVERFLOW, 'Fragment reassembly timed out');
+      }
+    }
+  };
+
+  const ensureCapacity = (incomingBytes) => {
+    pruneExpired();
+    if (inflight.size >= maxMessages || totalBytes + incomingBytes > maxBytes) {
+      const error = new Error('Fragment reassembly buffer overflow');
+      error.code = NODE_WEBRTC_REASSEMBLY_OVERFLOW;
+      opts.onError(error);
+      return false;
+    }
+    return true;
+  };
+
+  return {
+    ingest(raw) {
+      if (typeof raw === 'string') {
+        opts.onComplete(raw);
+        return;
+      }
+      const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
+      const parsed = parseFragmentFrame(buf);
+      if (!parsed) {
+        const error = new Error('Malformed fragment frame');
+        error.code = NODE_WEBRTC_FRAGMENT_MALFORMED;
+        opts.onError(error);
+        return;
+      }
+      const { messageId, index, count, payload } = parsed;
+      let entry = inflight.get(messageId);
+      if (!entry) {
+        if (!ensureCapacity(payload.length)) {
+          return;
+        }
+        entry = { count, parts: new Map(), bytes: 0, startedAt: now() };
+        inflight.set(messageId, entry);
+      } else if (entry.count !== count) {
+        dropMessage(messageId, NODE_WEBRTC_FRAGMENT_MALFORMED, 'Fragment count mismatch');
+        return;
+      }
+      if (entry.parts.has(index)) {
+        return;
+      }
+      if (!ensureCapacity(payload.length)) {
+        dropMessage(messageId, NODE_WEBRTC_REASSEMBLY_OVERFLOW);
+        return;
+      }
+      entry.parts.set(index, payload);
+      entry.bytes += payload.length;
+      totalBytes += payload.length;
+      if (entry.parts.size < count) {
+        return;
+      }
+      const parts = [];
+      for (let i = 0; i < count; i++) {
+        const part = entry.parts.get(i);
+        if (!part) {
+          dropMessage(messageId, NODE_WEBRTC_FRAGMENT_MALFORMED, 'Missing fragment index');
+          return;
+        }
+        parts.push(part);
+      }
+      inflight.delete(messageId);
+      totalBytes -= entry.bytes;
+      opts.onComplete(Buffer.concat(parts).toString('utf8'));
+    },
+    reset() {
+      inflight.clear();
+      totalBytes = 0;
+    },
+    _inflightSizeForTests: () => inflight.size
+  };
+}
+
+/**
+ * @param {string} backendName
+ * @param {ReturnType<typeof attachBufferedAmountApi>} binding
+ * @param {object} [fragmentOptions]
+ */
+function wrapBindingWithFragmentation(backendName, binding, fragmentOptions = {}) {
+  const perSendMax = resolvePerSendMaxBytes(backendName, fragmentOptions.perSendMaxBytes);
+  const maxPayload = maxFragmentPayloadBytes(perSendMax);
+  const maxLogical =
+    typeof fragmentOptions.maxMessageBytes === 'number'
+      ? fragmentOptions.maxMessageBytes
+      : NODE_WEBRTC_MAX_MESSAGE_BYTES;
+
+  /** @type {Set<(utf8: string) => void>} */
+  const messageHandlers = new Set();
+  const reassembler = createFragmentReassembler({
+    reassemblyMaxMessages: fragmentOptions.reassemblyMaxMessages,
+    reassemblyMaxBytes: fragmentOptions.reassemblyMaxBytes,
+    reassemblyTimeoutMs: fragmentOptions.reassemblyTimeoutMs,
+    onComplete: (utf8) => {
+      for (const handler of messageHandlers) {
+        handler(utf8);
+      }
+    },
+    onError: (err) => {
+      if (typeof fragmentOptions.onReassemblyError === 'function') {
+        fragmentOptions.onReassemblyError(err);
+      }
+    }
+  });
+
+  const originalOnMessage = binding.onMessage.bind(binding);
+  let wireHookInstalled = false;
+  binding.onMessage = (handler) => {
+    if (typeof handler !== 'function') {
+      return;
+    }
+    messageHandlers.add(handler);
+    if (!wireHookInstalled) {
+      wireHookInstalled = true;
+      originalOnMessage((raw) => {
+        reassembler.ingest(raw);
+      });
+    }
+  };
+
+  binding.sendLogicalUtf8 = (utf8) => {
+    const byteLen = Buffer.byteLength(utf8, 'utf8');
+    if (byteLen > maxLogical) {
+      const error = new Error(
+        `Message exceeds maximum logical size (${maxLogical} bytes, got ${byteLen})`
+      );
+      error.code = NODE_WEBRTC_MESSAGE_TOO_LARGE;
+      throw error;
+    }
+    const body = Buffer.from(utf8, 'utf8');
+    if (body.length <= perSendMax) {
+      binding.sendString(utf8);
+      return;
+    }
+    const messageId = _nextFragmentMessageId++ % 0xffffffff;
+    const count = Math.ceil(body.length / maxPayload);
+    for (let index = 0; index < count; index++) {
+      const start = index * maxPayload;
+      const slice = body.subarray(start, Math.min(start + maxPayload, body.length));
+      binding.sendBinary(buildFragmentFrame(messageId, index, count, slice));
+    }
+  };
+
+  binding.getMaxLogicalMessageBytes = () => maxLogical;
+  binding.getPerSendMaxBytes = () => perSendMax;
+  binding._resetFragmentReassemblyForTests = () => reassembler.reset();
+
+  return binding;
 }
 
 /**
@@ -522,10 +783,12 @@ function createWeriftBackend(werift) {
             if (typeof ev.data === 'string') {
               handler(ev.data);
             } else if (ev.data instanceof Uint8Array) {
-              handler(Buffer.from(ev.data).toString('utf8'));
+              handler(Buffer.from(ev.data));
+            } else if (Buffer.isBuffer(ev.data)) {
+              handler(ev.data);
             } else if (ev.data && typeof ev.data.arrayBuffer === 'function') {
               ev.data.arrayBuffer().then((ab) => {
-                handler(Buffer.from(ab).toString('utf8'));
+                handler(Buffer.from(ab));
               });
             }
           };
@@ -721,7 +984,12 @@ class NodeWebRTCNetworkAdapter extends EventEmitter {
         this._factory.bufferedAmountLowThreshold
       );
     }
-    binding.sendString(encodeWireEnvelope(message));
+    const wire = encodeWireEnvelope(message);
+    if (typeof binding.sendLogicalUtf8 === 'function') {
+      binding.sendLogicalUtf8(wire);
+    } else {
+      binding.sendString(wire);
+    }
   }
 
   async sendToPeers(message, peerIds = []) {
@@ -749,6 +1017,15 @@ class NodeWebRTCPeerFactory {
     this.sendHighWaterMark = options.sendHighWaterMark ?? DEFAULT_SEND_HIGH_WATER_MARK;
     this.bufferedAmountLowThreshold =
       options.bufferedAmountLowThreshold ?? DEFAULT_BUFFERED_AMOUNT_LOW_THRESHOLD;
+    this.maxLogicalMessageBytes = options.maxMessageBytes ?? NODE_WEBRTC_MAX_MESSAGE_BYTES;
+    this._fragmentOptions = {
+      maxMessageBytes: this.maxLogicalMessageBytes,
+      perSendMaxBytes: options.perSendMaxBytes,
+      reassemblyMaxMessages: options.reassemblyMaxMessages,
+      reassemblyMaxBytes: options.reassemblyMaxBytes,
+      reassemblyTimeoutMs: options.reassemblyTimeoutMs,
+      onReassemblyError: options.onReassemblyError
+    };
     /** @type {Map<string, NodeWebRTCNetworkAdapter>} */
     this._adapters = new Map();
     /** @type {Map<string, Promise<void>>} */
@@ -773,7 +1050,11 @@ class NodeWebRTCPeerFactory {
 
       peer.setRemoteDescription(offerSdp, 'offer');
       peer.onDataChannel((dc) => {
-        const binding = backend.bindDataChannel(dc);
+        const binding = wrapBindingWithFragmentation(
+          backend.name,
+          backend.bindDataChannel(dc),
+          this._fragmentOptions
+        );
         whipChannelBinding = binding;
         binding.onMessage((raw) => {
           const frame = decodeIngestFrameMessage(raw);
@@ -797,6 +1078,10 @@ class NodeWebRTCPeerFactory {
         }
       };
     };
+  }
+
+  getMaxLogicalMessageBytes() {
+    return this.maxLogicalMessageBytes;
   }
 
   async createNetworkAdapter(nodeId) {
@@ -848,7 +1133,7 @@ class NodeWebRTCPeerFactory {
     const answerer = this._adapters.get(answererId);
 
     if (this.backend.name === 'fake' && typeof this.backend.linkAdapterPair === 'function') {
-      this.backend.linkAdapterPair(offererId, answererId, offerer, answerer);
+      this.backend.linkAdapterPair(offererId, answererId, offerer, answerer, this._fragmentOptions);
       this._openPeers.add(offererId);
       this._openPeers.add(answererId);
       return;
@@ -860,7 +1145,11 @@ class NodeWebRTCPeerFactory {
     this.backend.wireSignaling(peerOffer, peerAnswer);
 
     const offerDcRaw = peerOffer.createDataChannel(DATA_CHANNEL_LABEL);
-    const offerBinding = this.backend.bindDataChannel(offerDcRaw);
+    const offerBinding = wrapBindingWithFragmentation(
+      this.backend.name,
+      this.backend.bindDataChannel(offerDcRaw),
+      this._fragmentOptions
+    );
     const remoteDcPromise = this.backend.waitForRemoteDataChannel(peerAnswer);
 
     if (this.backend.name === 'werift') {
@@ -878,7 +1167,11 @@ class NodeWebRTCPeerFactory {
     }
 
     const remoteDcRaw = await remoteDcPromise;
-    const answerBinding = this.backend.bindDataChannel(remoteDcRaw);
+    const answerBinding = wrapBindingWithFragmentation(
+      this.backend.name,
+      this.backend.bindDataChannel(remoteDcRaw),
+      this._fragmentOptions
+    );
 
     await Promise.all([
       this.backend.waitForOpen(offerBinding),
@@ -1029,7 +1322,28 @@ function createFakeNodeWebRTCBackend() {
             setImmediate(flush);
           }
         },
-        sendBinary() {},
+        sendBinary(buffer) {
+          const peerId = dc._peerId;
+          const remoteId = dc._remoteId;
+          const bytes = Buffer.isBuffer(buffer) ? buffer.length : buffer.byteLength;
+          fakeBuffered += bytes;
+          const flush = () => {
+            if (peerId && remoteId) {
+              deliver(peerId, remoteId, buffer);
+            }
+            fakeBuffered = Math.max(0, fakeBuffered - bytes);
+            if (fakeBuffered <= lowThreshold) {
+              for (const h of lowHandlers) {
+                h();
+              }
+            }
+          };
+          if (dc._slowSend) {
+            setTimeout(flush, dc._slowSend);
+          } else {
+            setImmediate(flush);
+          }
+        },
         close() {}
       };
       return binding;
@@ -1043,23 +1357,24 @@ function createFakeNodeWebRTCBackend() {
     waitForOpen() {
       return Promise.resolve();
     },
-    linkAdapterPair(offererId, answererId, offererAdapter, answererAdapter) {
+    linkAdapterPair(offererId, answererId, offererAdapter, answererAdapter, fragmentOptions = {}) {
       const oDc = { label: DATA_CHANNEL_LABEL, _peerId: offererId, _remoteId: answererId };
       const aDc = { label: DATA_CHANNEL_LABEL, _peerId: answererId, _remoteId: offererId };
       const ob = this.bindDataChannel(oDc);
       const ab = this.bindDataChannel(aDc);
-      ob.sendString = (text) => {
-        if (ab._onMessage) {
-          ab._onMessage(text);
+      const forward = (from, text) => {
+        if (from._onMessage) {
+          from._onMessage(text);
         }
       };
-      ab.sendString = (text) => {
-        if (ob._onMessage) {
-          ob._onMessage(text);
-        }
-      };
-      offererAdapter._attachRemoteChannel(answererId, ob);
-      answererAdapter._attachRemoteChannel(offererId, ab);
+      ob.sendString = (text) => forward(ab, text);
+      ab.sendString = (text) => forward(ob, text);
+      ob.sendBinary = (buf) => forward(ab, buf);
+      ab.sendBinary = (buf) => forward(ob, buf);
+      const obWrapped = wrapBindingWithFragmentation('fake', ob, fragmentOptions);
+      const abWrapped = wrapBindingWithFragmentation('fake', ab, fragmentOptions);
+      offererAdapter._attachRemoteChannel(answererId, obWrapped);
+      answererAdapter._attachRemoteChannel(offererId, abWrapped);
       ensureNode(offererId).peers.add(answererId);
       ensureNode(answererId).peers.add(offererId);
     }
@@ -1069,9 +1384,19 @@ function createFakeNodeWebRTCBackend() {
 module.exports = {
   NODE_WEBRTC_PEER_LIBRARY_MISSING,
   NODE_WEBRTC_BACKENDS_DOCS_URL,
+  NODE_WEBRTC_MAX_MESSAGE_BYTES,
+  NODE_WEBRTC_MESSAGE_TOO_LARGE,
+  NODE_WEBRTC_REASSEMBLY_OVERFLOW,
+  NODE_WEBRTC_FRAGMENT_MALFORMED,
   DEFAULT_SEND_HIGH_WATER_MARK,
   DEFAULT_BUFFERED_AMOUNT_LOW_THRESHOLD,
   SCTP_DEFAULT_MAX_MESSAGE_BYTES,
+  buildFragmentFrame,
+  parseFragmentFrame,
+  createFragmentReassembler,
+  resolvePerSendMaxBytes,
+  maxFragmentPayloadBytes,
+  wrapBindingWithFragmentation,
   NodeWebRTCPeerLibraryMissingError,
   NodeWebRTCPeerFactory,
   NodeWebRTCNetworkAdapter,
