@@ -99,6 +99,8 @@ Knobs are set on `new DignityP2P({ security: { ... } })` unless noted. Defaults 
 | Knob | Default | What it does |
 |------|---------|----------------|
 | `gossipPublishMinIntervalMs` | `0` (off) | Per-group minimum interval between `publishToPeerGroup` calls; rejects with `GOSSIP_RATE_LIMIT` when exceeded |
+| `publisherPublishRatePerSecond` | `0` (off) | Per-publisher token bucket on gossip publish and signed `operation` broadcasts; keyed by publisher **signing** public key (experimental v1.22.0) |
+| `publisherPublishBurst` | `max(rate×2, 10)` when rate enabled | Burst capacity for the publisher token bucket |
 | `maxSeenGossipIds` | `100000` | Cap on dedup cache entries; oldest evicted when over limit |
 | `gossipIdTtlMs` | `5 * 60 * 1000` | How long a gossip id stays in the dedup set |
 | `peerGroupFanout` | `3` | Gossip peers selected per hop (override per `joinPeerGroup`) |
@@ -120,9 +122,9 @@ Knobs are set on `new DignityP2P({ security: { ... } })` unless noted. Defaults 
 
 **Metrics to watch**
 
-- `node.getPeerGroupStats()` — `seenGossipCount`, `openConnectionCount`, `globalMaxOpenConnections`
-- Events: `securityerror`, `peerbanned`, `warning` with gossip/rate subtypes
-- Publish failures with `code: 'GOSSIP_RATE_LIMIT'`
+- `node.getPeerGroupStats()` — `seenGossipCount`, `openConnectionCount`, `globalMaxOpenConnections`, `fanInBySourceGroup`, `fanInDuplicateDrops`, `publisherRateLimitMetrics`
+- Events: `securityerror`, `peerbanned`, `publisherratelimited`, `warning` with gossip/rate subtypes
+- Publish failures with `code: 'GOSSIP_RATE_LIMIT'` or `code: 'PUBLISHER_RATE_LIMIT'`
 
 **Symptoms**
 

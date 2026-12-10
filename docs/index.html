@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="description" content="dignity.js v1.21.0 — The scalable data layer of the decentralized browser application ecosystem." />
+    <meta name="description" content="dignity.js v1.22.0 — The scalable data layer of the decentralized browser application ecosystem." />
     <title>dignity.js · Documentation</title>
     <link rel="icon" href="./assets/favicon.svg" type="image/svg+xml" />
     <link rel="icon" href="./favicon.ico" sizes="32x32" />
@@ -16,7 +16,7 @@
       <a class="site-header__brand" href="#overview">
         <img src="./assets/dignity-logo.svg" alt="" width="344" height="80" />
         <!-- <span>dignity.js</span> -->
-        <span class="site-header__version">v1.21.0</span>
+        <span class="site-header__version">v1.22.0</span>
       </a>
       <div class="site-header__links">
         <a href="https://www.npmjs.com/package/dignity.js" target="_blank" rel="noopener noreferrer">npm</a>
@@ -806,7 +806,7 @@ replica.verifyChain();  // hash-chain consistency</code></pre>
             </div>
 
             <h3>Roadmap</h3>
-            <p>The latest npm release is <strong>dignity.js 1.21.0</strong>. The full tracker is <a href="https://github.com/jose-compu/dignity.js/issues/87" target="_blank" rel="noopener noreferrer">#87</a>. Streaming helpers are still experimental; see <a href="./api-stability.md">api-stability.md</a> and <a href="./live-streaming-design.md">live-streaming-design.md</a>.</p>
+            <p>The latest npm release is <strong>dignity.js 1.22.0</strong>. The full tracker is <a href="https://github.com/jose-compu/dignity.js/issues/87" target="_blank" rel="noopener noreferrer">#87</a>. Streaming helpers are still experimental; see <a href="./api-stability.md">api-stability.md</a> and <a href="./live-streaming-design.md">live-streaming-design.md</a>.</p>
             <p><strong>Shipped: core and v1.0</strong></p>
             <ul>
               <li><strong>v0.6.x-v1.0.0</strong>: PeerGroup gossip (<a href="https://github.com/jose-compu/dignity.js/issues/54" target="_blank" rel="noopener noreferrer">#54</a>, <a href="https://github.com/jose-compu/dignity.js/issues/55" target="_blank" rel="noopener noreferrer">#55</a>), Dignity Apps, verification, TypeScript, and the stable public API (<a href="https://github.com/jose-compu/dignity.js/issues/94" target="_blank" rel="noopener noreferrer">#94</a>, <a href="https://github.com/jose-compu/dignity.js/issues/96" target="_blank" rel="noopener noreferrer">#96</a>, <a href="https://github.com/jose-compu/dignity.js/issues/97" target="_blank" rel="noopener noreferrer">#97</a>).</li>
@@ -819,7 +819,8 @@ replica.verifyChain();  // hash-chain consistency</code></pre>
               <li><strong>v1.16.0</strong>: capacity-aware relays. The 10M-viewer figure stays a <strong>qualified</strong> design target (seeded stall share 0.2051, about 8 effective hops).</li>
               <li><strong>v1.17.0-v1.19.0</strong>: browser WebCodecs capture, optional native Node WebRTC, then Opus, MSE, a transport-backed demo, RFC 8888, AV1 SVC, and WHIP RTP depacketizers (closes <a href="https://github.com/jose-compu/dignity.js/issues/159" target="_blank" rel="noopener noreferrer">#159</a>).</li>
               <li><strong>v1.20.0</strong>: contract suite for <code>node-datachannel</code> (reference) and <code>werift</code>, CI per backend, backpressure, chunk-layer loss tests, clearer install errors, and <code>getNodeWebRTCBackendStatus()</code>.</li>
-              <li><strong>v1.21.0</strong> (current): SCTP message fragmentation on both Node backends (same logical max message size), production runbook rate-limit tuning, and this roadmap refresh.</li>
+              <li><strong>v1.21.0</strong>: SCTP message fragmentation on both Node backends (same logical max message size), production runbook rate-limit tuning, and this roadmap refresh.</li>
+              <li><strong>v1.22.0</strong> (current): per-publisher publish rate limits (token bucket), fan-in metrics on <code>getPeerGroupStats()</code>, and the <a href="../examples/README.md">examples index</a> (#132).</li>
             </ul>
             <p><strong>In progress / Next</strong></p>
             <ul>
@@ -828,7 +829,7 @@ replica.verifyChain();  // hash-chain consistency</code></pre>
             <p><strong>Later / ideas</strong> (not committed)</p>
             <ul>
               <li>Re-measure or tighten the qualified 10M-viewer scale claim.</li>
-              <li>Publisher rate limits, partial snapshot / delta feeds, and cross-group fan-in metrics.</li>
+              <li>Partial snapshot / delta feeds.</li>
             </ul>
             <p>
               Tracking:
@@ -1488,7 +1489,7 @@ npm run example:chess</code></pre>
 
           <footer class="site-footer">
             <p>
-              dignity.js v1.21.0 ·
+              dignity.js v1.22.0 ·
               <a href="https://github.com/jose-compu/dignity.js/blob/main/LICENSE">Apache 2.0</a> ·
               <a href="https://github.com/jose-compu/dignity.js">GitHub</a> ·
               <a href="https://www.npmjs.com/package/dignity.js">npm</a>

@@ -1,5 +1,9 @@
 # Changelog
 
+## dignity.js 1.22.0
+
+Per-publisher publish rate limits (experimental): optional token bucket on `publishToPeerGroup`, bulk gossip publish, and signed `operation` broadcasts, keyed by the publisher signing public key (`publisherPublishRatePerSecond`, `publisherPublishBurst`; default off). Emits `publisherratelimited` and `PUBLISHER_RATE_LIMIT` errors; `getPeerGroupStats().publisherRateLimitMetrics` tracks buckets and limited counts. Cross-group fan-in counters on `getPeerGroupStats()` (`fanInBySourceGroup`, `fanInDuplicateDrops`). Examples index (#132) documented in `examples/README.md`. Playground `publisher-rate-limit` demo. Production runbook and api-stability updates.
+
 ## dignity.js 1.21.0
 
 Node WebRTC message fragmentation (#152): large logical messages are split on the adapter binding so **node-datachannel** and **werift** share the same effective cap (`getMaxLogicalMessageBytes`, default 384 KiB UTF-8 wire — targets ~256 KiB raw signed chunk payloads); bounded reassembly with overflow errors. Production runbook: **Rate-limit tuning** section (#95). Site roadmap refreshed for v1.21.0.

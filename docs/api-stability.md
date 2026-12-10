@@ -62,7 +62,9 @@ All events documented in `openapi-like.json` → `events`, `warningSubtypes`, `q
 3. **Support window** — deprecated APIs remain functional for at least **one full minor release** (e.g. deprecated in 1.1, removed no earlier than 2.0).
 4. **Remove** — only in a major release (2.0+), with migration notes.
 
-No public APIs are currently deprecated as of v1.21.0.
+No public APIs are currently deprecated as of v1.22.0.
+
+**Experimental (v1.22.0):** `publisherPublishRatePerSecond`, `publisherPublishBurst`, `publisherratelimited`, `PUBLISHER_RATE_LIMIT`, and `getPeerGroupStats().publisherRateLimitMetrics` / fan-in fields may change before stabilization.
 
 Experimental streaming helpers (`STREAMING_API_EXPERIMENTAL`, `createStreamSession`, signed and sealed private media chunks, `createPublicStreamBroadcaster`, WebRTC signaling/transport, related public-path helpers, **`runScaleSimulation`**, **WebCodecs capture** (`createBrowserCaptureSource`, `createWebCodecsDecoder`, `createWebCodecsAudioDecoder`, `createMsePlayer`), **RFC 8888 / RTP ingest helpers**, **`dignity.js/node` origin ingest**, and **`createNodeWebRTCPeerFactory` / `getNodeWebRTCBackendStatus` / `createNodeStreamOrigin({ webrtc })` / SCTP message fragmentation options and error codes (`NODE_WEBRTC_MESSAGE_TOO_LARGE`, `NODE_WEBRTC_REASSEMBLY_OVERFLOW`)**) may change without a major release until the streaming roadmap is finalized ([#152](https://github.com/jose-compu/dignity.js/issues/152)).
 
