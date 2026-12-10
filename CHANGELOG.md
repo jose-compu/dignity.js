@@ -1,5 +1,9 @@
 # Changelog
 
+## dignity.js 1.22.1
+
+CI speed and contributor guardrails: affected-only Jest on pull requests, merge queue, and main pushes (full suite when global files change or on empty `before` SHA); daily scheduled and manual full runs with coverage thresholds; scheduled quiet skip when `main` had no commits in 24 hours unless a release tag landed on `main` in that window. `publish.yml` runs affected tests since the previous release tag (full only without a prior tag or after global changes). Git hooks via `.githooks/` and `prepare` (no-op in CI). Build/docs once per workflow; Pillow and Playwright caching; Actions pinned to commit SHAs. `ci-ok` aggregate gate. No runtime library changes.
+
 ## dignity.js 1.22.0
 
 Per-publisher publish rate limits (experimental): optional token bucket on `publishToPeerGroup`, bulk gossip publish, and signed `operation` broadcasts, keyed by the publisher signing public key (`publisherPublishRatePerSecond`, `publisherPublishBurst`; default off). Emits `publisherratelimited` and `PUBLISHER_RATE_LIMIT` errors; `getPeerGroupStats().publisherRateLimitMetrics` tracks buckets and limited counts. Cross-group fan-in counters on `getPeerGroupStats()` (`fanInBySourceGroup`, `fanInDuplicateDrops`). Examples index (#132) documented in `examples/README.md`. Playground `publisher-rate-limit` demo. Production runbook and api-stability updates.

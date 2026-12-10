@@ -50,7 +50,7 @@ function populateFeatureSelect() {
     v115: 'v1.15.0 stream stress',
     v116: 'v1.16.0 capacity relays',
     v117: 'v1.21.0 webcodecs capture',
-    v122: 'v1.22.0 publisher limits',
+    v122: 'v1.22.1 publisher limits',
     patterns: 'Browser patterns',
     apps: 'Dignity Apps'
   };

@@ -614,17 +614,17 @@ V115_BOUNDS_CHECK = {
 V122_BOUNDS_CHECK = {
     "width": DEFAULT_WIDTH,
     "height": DEFAULT_HEIGHT,
-    "version": "1.22.0",
-    "title": "Publisher rate limits",
+    "version": "1.22.1",
+    "title": "CI speed",
     "date": "December 2026",
     "tagline": "The scalable data layer for decentralized browser apps",
     "highlights": (
-        "Per-publisher rate limits",
-        "Rate-limit metrics per publisher",
-        "Examples index for every demo",
+        "Affected-only tests on PRs and main",
+        "Daily full suite when main changes",
+        "Actions pinned to commit SHAs",
     ),
     "packages": (),
-    "install": "npm install dignity.js@1.22.0",
+    "install": "npm install dignity.js@1.22.1",
 }
 
 
@@ -831,7 +831,7 @@ def main() -> None:
 
     if args.check:
         run_bounds_check(logo_path=args.logo)
-        print("Banner bounds check passed (v1.22.0 highlights).")
+        print("Banner bounds check passed (v1.22.1 highlights).")
         return
 
     if args.output is None:

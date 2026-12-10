@@ -1,6 +1,6 @@
 {
   "name": "dignity.js",
-  "version": "1.22.0",
+  "version": "1.22.1",
   "description": "The scalable data layer of the decentralized browser application ecosystem.",
   "homepage": "https://dignity.js.org/",
   "repository": {
@@ -49,6 +49,7 @@
     "examples"
   ],
   "scripts": {
+    "prepare": "node scripts/setup-githooks.js",
     "test": "jest --coverage",
     "test:unit": "jest tests/unit --runInBand",
     "test:peer-group": "jest tests/unit/peer-group-gossip.test.js tests/unit/peer-group-helpers.test.js tests/unit/domain-events.test.js tests/unit/peer-group-tiers.test.js tests/unit/query-replica.test.js tests/unit/view-consistency.test.js tests/integration/peer-group-gossip-e2e.test.js tests/integration/cqrs-tiered-peergroup.test.js --runInBand --coverage=false",

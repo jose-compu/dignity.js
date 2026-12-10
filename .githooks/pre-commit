@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Light check: full suite only when staged files touch CI-global paths.
+set -euo pipefail
+ROOT="$(git rev-parse --show-toplevel)"
+cd "$ROOT"
+mapfile -t STAGED < <(git diff --cached --name-only --diff-filter=ACMR 2>/dev/null || true)
+[ "${#STAGED[@]}" -eq 0 ] && exit 0
+
+is_global() {
+  case "$1" in
+    package.json|package-lock.json|.nvmrc) return 0 ;;
+    jest.config.*|babel.config.*|babel.config.js|.babelrc|.babelrc.js) return 0 ;;
+    tsconfig.json|tsconfig.*.json) return 0 ;;
+    .github/workflows/*) return 0 ;;
+    tests/fixtures/*|tests/helpers/*) return 0 ;;
+    docs/benchmarks/*|docs/openapi-like.json|docs/assets/playground-demos.js) return 0 ;;
+    scripts/ci-affected-decide.sh|.githooks/*) return 0 ;;
+  esac
+  return 1
+}
+
+for f in "${STAGED[@]}"; do
+  if is_global "$f"; then
+    echo "pre-commit: staged global file $f — run full tests before commit (or push; bypass hooks with git push --no-verify)."
+    exit 0
+  fi
+done
+exit 0
