@@ -9,6 +9,8 @@ describe('contributor docs (v0.10)', () => {
     const content = fs.readFileSync(contributingPath, 'utf8');
     expect(content).toContain('good first issue');
     expect(content).toContain('npm test');
+    expect(content).toContain('ci-ok');
+    expect(content).toContain('git push --no-verify');
   });
 
   test('GitHub issue templates exist', () => {
