@@ -18060,6 +18060,139 @@ var require_peer_group = __commonJS({
   }
 });
 
+// src/gossip/publisher-token-bucket.js
+var require_publisher_token_bucket = __commonJS({
+  "src/gossip/publisher-token-bucket.js"(exports, module) {
+    var TokenBucket = class {
+      /**
+       * @param {object} options
+       * @param {number} options.capacity burst capacity (max tokens)
+       * @param {number} options.refillPerSecond steady tokens per second
+       * @param {() => number} [options.now] clock in ms
+       */
+      constructor({ capacity, refillPerSecond, now = () => Date.now() }) {
+        if (!(capacity > 0)) {
+          throw new Error("TokenBucket requires capacity > 0");
+        }
+        if (!(refillPerSecond > 0)) {
+          throw new Error("TokenBucket requires refillPerSecond > 0");
+        }
+        this.capacity = capacity;
+        this.refillPerSecond = refillPerSecond;
+        this.now = now;
+        this.tokens = capacity;
+        this.lastRefillMs = now();
+      }
+      refill() {
+        const now = this.now();
+        const elapsedSec = (now - this.lastRefillMs) / 1e3;
+        if (elapsedSec <= 0) {
+          return;
+        }
+        this.tokens = Math.min(this.capacity, this.tokens + elapsedSec * this.refillPerSecond);
+        this.lastRefillMs = now;
+      }
+      /**
+       * @param {number} [amount]
+       * @returns {boolean}
+       */
+      tryConsume(amount = 1) {
+        const normalized = Number(amount);
+        if (!(normalized > 0)) {
+          return true;
+        }
+        this.refill();
+        if (this.tokens >= normalized) {
+          this.tokens -= normalized;
+          return true;
+        }
+        return false;
+      }
+      snapshot() {
+        this.refill();
+        return {
+          tokens: this.tokens,
+          capacity: this.capacity,
+          refillPerSecond: this.refillPerSecond
+        };
+      }
+    };
+    var PublisherRateLimitRegistry = class {
+      /**
+       * @param {object} options
+       * @param {number} options.ratePerSecond
+       * @param {number} options.burst
+       * @param {() => number} [options.now]
+       */
+      constructor({ ratePerSecond, burst, now = () => Date.now() }) {
+        this.ratePerSecond = ratePerSecond;
+        this.burst = burst;
+        this.now = now;
+        this.byPublisherKey = /* @__PURE__ */ new Map();
+      }
+      get enabled() {
+        return this.ratePerSecond > 0;
+      }
+      /**
+       * @param {string} publisherKey stable signing public key (base64) or fallback id
+       * @param {string} [publisherId] peer id for events/metrics
+       */
+      tryConsume(publisherKey, publisherId = publisherKey) {
+        if (!this.enabled || !publisherKey) {
+          return { allowed: true, publisherKey, publisherId };
+        }
+        let entry = this.byPublisherKey.get(publisherKey);
+        if (!entry) {
+          entry = {
+            bucket: new TokenBucket({
+              capacity: this.burst,
+              refillPerSecond: this.ratePerSecond,
+              now: this.now
+            }),
+            limitedCount: 0
+          };
+          this.byPublisherKey.set(publisherKey, entry);
+        }
+        if (entry.bucket.tryConsume(1)) {
+          return {
+            allowed: true,
+            publisherKey,
+            publisherId,
+            bucket: entry.bucket.snapshot()
+          };
+        }
+        entry.limitedCount += 1;
+        return {
+          allowed: false,
+          publisherKey,
+          publisherId,
+          limitedCount: entry.limitedCount,
+          bucket: entry.bucket.snapshot()
+        };
+      }
+      metricsSnapshot() {
+        const byPublisherKey = {};
+        const limitedCountByPublisherKey = {};
+        for (const [key, entry] of this.byPublisherKey.entries()) {
+          byPublisherKey[key] = entry.bucket.snapshot();
+          limitedCountByPublisherKey[key] = entry.limitedCount;
+        }
+        return {
+          enabled: this.enabled,
+          ratePerSecond: this.ratePerSecond,
+          burst: this.burst,
+          bucketByPublisherKey: byPublisherKey,
+          limitedCountByPublisherKey
+        };
+      }
+    };
+    module.exports = {
+      TokenBucket,
+      PublisherRateLimitRegistry
+    };
+  }
+});
+
 // src/cqrs/domain-events.js
 var require_domain_events = __commonJS({
   "src/cqrs/domain-events.js"(exports, module) {
@@ -25798,6 +25931,7 @@ var require_dignity_p2p = __commonJS({
       parsePeerGroupScope,
       selectFanoutPeers
     } = require_peer_group();
+    var { PublisherRateLimitRegistry } = require_publisher_token_bucket();
     var {
       operationToDomainEvent,
       signDomainEvent,
@@ -25863,6 +25997,16 @@ var require_dignity_p2p = __commonJS({
         this.gossipIdTtlMs = security && typeof security.gossipIdTtlMs === "number" ? security.gossipIdTtlMs : 5 * 60 * 1e3;
         this.maxSeenGossipIds = security && typeof security.maxSeenGossipIds === "number" ? security.maxSeenGossipIds : 1e5;
         this.gossipPublishMinIntervalMs = security && typeof security.gossipPublishMinIntervalMs === "number" ? security.gossipPublishMinIntervalMs : 0;
+        this.publisherPublishRatePerSecond = security && typeof security.publisherPublishRatePerSecond === "number" ? security.publisherPublishRatePerSecond : 0;
+        const defaultPublisherBurst = this.publisherPublishRatePerSecond > 0 ? Math.max(this.publisherPublishRatePerSecond * 2, 10) : 0;
+        this.publisherPublishBurst = security && typeof security.publisherPublishBurst === "number" ? security.publisherPublishBurst : defaultPublisherBurst;
+        this.publisherRateLimits = new PublisherRateLimitRegistry({
+          ratePerSecond: this.publisherPublishRatePerSecond,
+          burst: this.publisherPublishBurst,
+          now: () => this.now()
+        });
+        this.fanInMessagesBySourceGroup = /* @__PURE__ */ new Map();
+        this.fanInDuplicateDrops = 0;
         this.lastGossipPublishAt = /* @__PURE__ */ new Map();
         this.maxAppliedOperations = security && typeof security.maxAppliedOperations === "number" ? security.maxAppliedOperations : 5e4;
         this.domainEventLogs = /* @__PURE__ */ new Map();
@@ -26652,6 +26796,9 @@ var require_dignity_p2p = __commonJS({
         return results;
       }
       async broadcastMessage(messageType, payload, securityContext = {}) {
+        if (messageType === "operation" && payload && payload.actorId === this.nodeId) {
+          this.enforcePublisherPublishRateLimit(this.nodeId);
+        }
         const connectToPeers = securityContext.connectToPeers;
         if (Array.isArray(connectToPeers) && connectToPeers.length > 0) {
           await this.ensureConnectedToPeers(connectToPeers);
@@ -26701,12 +26848,78 @@ var require_dignity_p2p = __commonJS({
       getPeerGroupStats() {
         const adapter2 = this.networkAdapter;
         const openPeerIds = typeof adapter2.listOpenPeerIds === "function" ? adapter2.listOpenPeerIds() : [];
+        const fanInBySourceGroup = {};
+        for (const [groupId, count] of this.fanInMessagesBySourceGroup.entries()) {
+          fanInBySourceGroup[groupId] = count;
+        }
+        const publisherRateLimitMetrics = this.publisherRateLimits.metricsSnapshot();
         return {
           joinedGroups: Array.from(this.peerGroups.keys()),
           seenGossipCount: this.seenGossipIds.size,
           openConnectionCount: openPeerIds.length,
-          globalMaxOpenConnections: this.globalMaxOpenConnections
+          globalMaxOpenConnections: this.globalMaxOpenConnections,
+          fanInBySourceGroup,
+          fanInDuplicateDrops: this.fanInDuplicateDrops,
+          publisherRateLimitMetrics
         };
+      }
+      resolvePublisherRateLimitKey(publisherId, senderPublicKey = null) {
+        if (publisherId === this.nodeId) {
+          return this.securityService.publicKeyBundle.signingPublicKey;
+        }
+        const peerState = this.securityService.peerPublicKeys.get(publisherId);
+        if (peerState && peerState.signingPublicKey) {
+          return peerState.signingPublicKey;
+        }
+        if (senderPublicKey && senderPublicKey.signingPublicKey) {
+          return senderPublicKey.signingPublicKey;
+        }
+        return publisherId || null;
+      }
+      noteFanInMessage(sourceGroupId) {
+        if (!sourceGroupId) {
+          return;
+        }
+        const current = this.fanInMessagesBySourceGroup.get(sourceGroupId) || 0;
+        this.fanInMessagesBySourceGroup.set(sourceGroupId, current + 1);
+      }
+      noteFanInDuplicate(sourceGroupId) {
+        this.fanInDuplicateDrops += 1;
+        if (!sourceGroupId) {
+          return;
+        }
+        const duplicateKey = `${sourceGroupId}:duplicates`;
+        const current = this.fanInMessagesBySourceGroup.get(duplicateKey) || 0;
+        this.fanInMessagesBySourceGroup.set(duplicateKey, current + 1);
+      }
+      enforcePublisherPublishRateLimit(publisherId, options = {}) {
+        if (!this.publisherRateLimits.enabled) {
+          return { allowed: true };
+        }
+        const publisherKey = this.resolvePublisherRateLimitKey(
+          publisherId,
+          options.senderPublicKey
+        );
+        const result = this.publisherRateLimits.tryConsume(publisherKey, publisherId);
+        if (result.allowed) {
+          return result;
+        }
+        const limitEvent = {
+          publisherId,
+          publisherKey,
+          limitedCount: result.limitedCount,
+          bucket: result.bucket,
+          code: "PUBLISHER_RATE_LIMIT"
+        };
+        this.emit("publisherratelimited", limitEvent);
+        const error2 = new Error(
+          `Publisher rate limit exceeded for ${publisherId || publisherKey}`
+        );
+        error2.code = "PUBLISHER_RATE_LIMIT";
+        error2.publisherId = publisherId;
+        error2.publisherKey = publisherKey;
+        error2.bucket = result.bucket;
+        throw error2;
       }
       pruneSeenGossip() {
         const now = this.now();
@@ -26903,6 +27116,7 @@ var require_dignity_p2p = __commonJS({
         if (!group && options.allowUnjoined !== true) {
           throw new Error(`PeerGroup ${groupId} has not been joined`);
         }
+        this.enforcePublisherPublishRateLimit(this.nodeId);
         if (this.gossipPublishMinIntervalMs > 0) {
           const lastPublishAt = this.lastGossipPublishAt.get(groupId) || 0;
           const elapsed = this.now() - lastPublishAt;
@@ -26949,6 +27163,7 @@ var require_dignity_p2p = __commonJS({
         if (group && group.role !== "publisher") {
           throw new Error(`Only publisher can bulk-publish to PeerGroup ${groupId}`);
         }
+        this.enforcePublisherPublishRateLimit(this.nodeId);
         const fanout = typeof options.fanout === "number" ? options.fanout : group ? group.fanout : this.defaultPeerGroupFanout;
         const maxActivePeers = group ? group.maxActivePeers : this.defaultPeerGroupMaxActivePeers;
         const maxHop = typeof options.maxHops === "number" ? options.maxHops : group ? group.maxHops : this.defaultGossipMaxHops;
@@ -27175,8 +27390,10 @@ var require_dignity_p2p = __commonJS({
           return;
         }
         if (this.hasSeenGossip(gossipId)) {
+          this.noteFanInDuplicate(groupId);
           return;
         }
+        this.noteFanInMessage(groupId);
         this.markSeenGossip(gossipId);
         await this.dispatchPeerGroupInnerMessage(innerMessageType, innerPayload, {
           groupId,
@@ -43499,7 +43716,7 @@ function Lobby({
       emptyText: "No finished games yet.",
       onOpen: handleOpenGame
     }
-  ))), /* @__PURE__ */ import_react.default.createElement("section", { className: "lobby lobby__top" }, /* @__PURE__ */ import_react.default.createElement("div", { className: "lobby__hero" }, /* @__PURE__ */ import_react.default.createElement("p", { className: "eyebrow" }, "dignity.js v1.21.0 \xB7 decentralized demo"), /* @__PURE__ */ import_react.default.createElement("h1", null, "3D Chess on dignity.js"), /* @__PURE__ */ import_react.default.createElement("p", null, "Peer-to-peer chess over PeerJS signaling, scoped broadcast encryption, credential-derived signing keys, dual-signed resume links, and scalable spectator feeds via PeerGroup gossip."), /* @__PURE__ */ import_react.default.createElement("label", { className: "lobby__nickname", htmlFor: usernameInputId }, "Username", /* @__PURE__ */ import_react.default.createElement(
+  ))), /* @__PURE__ */ import_react.default.createElement("section", { className: "lobby lobby__top" }, /* @__PURE__ */ import_react.default.createElement("div", { className: "lobby__hero" }, /* @__PURE__ */ import_react.default.createElement("p", { className: "eyebrow" }, "dignity.js v1.22.0 \xB7 decentralized demo"), /* @__PURE__ */ import_react.default.createElement("h1", null, "3D Chess on dignity.js"), /* @__PURE__ */ import_react.default.createElement("p", null, "Peer-to-peer chess over PeerJS signaling, scoped broadcast encryption, credential-derived signing keys, dual-signed resume links, and scalable spectator feeds via PeerGroup gossip."), /* @__PURE__ */ import_react.default.createElement("label", { className: "lobby__nickname", htmlFor: usernameInputId }, "Username", /* @__PURE__ */ import_react.default.createElement(
     "input",
     {
       id: usernameInputId,

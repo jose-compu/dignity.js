@@ -18,6 +18,7 @@ const {
   parsePeerGroupScope,
   selectFanoutPeers
 } = require('../gossip/peer-group');
+const { PublisherRateLimitRegistry } = require('../gossip/publisher-token-bucket');
 const {
   operationToDomainEvent,
   signDomainEvent,
@@ -132,6 +133,22 @@ class DignityP2P extends EventEmitter {
     this.gossipPublishMinIntervalMs = security && typeof security.gossipPublishMinIntervalMs === 'number'
       ? security.gossipPublishMinIntervalMs
       : 0;
+    this.publisherPublishRatePerSecond = security && typeof security.publisherPublishRatePerSecond === 'number'
+      ? security.publisherPublishRatePerSecond
+      : 0;
+    const defaultPublisherBurst = this.publisherPublishRatePerSecond > 0
+      ? Math.max(this.publisherPublishRatePerSecond * 2, 10)
+      : 0;
+    this.publisherPublishBurst = security && typeof security.publisherPublishBurst === 'number'
+      ? security.publisherPublishBurst
+      : defaultPublisherBurst;
+    this.publisherRateLimits = new PublisherRateLimitRegistry({
+      ratePerSecond: this.publisherPublishRatePerSecond,
+      burst: this.publisherPublishBurst,
+      now: () => this.now()
+    });
+    this.fanInMessagesBySourceGroup = new Map();
+    this.fanInDuplicateDrops = 0;
     this.lastGossipPublishAt = new Map(); // groupId -> timestamp
     this.maxAppliedOperations = security && typeof security.maxAppliedOperations === 'number'
       ? security.maxAppliedOperations
@@ -1062,6 +1079,14 @@ class DignityP2P extends EventEmitter {
   }
 
   async broadcastMessage(messageType, payload, securityContext = {}) {
+    if (
+      messageType === 'operation'
+      && payload
+      && payload.actorId === this.nodeId
+    ) {
+      this.enforcePublisherPublishRateLimit(this.nodeId);
+    }
+
     const connectToPeers = securityContext.connectToPeers;
     if (Array.isArray(connectToPeers) && connectToPeers.length > 0) {
       await this.ensureConnectedToPeers(connectToPeers);
@@ -1129,12 +1154,90 @@ class DignityP2P extends EventEmitter {
       ? adapter.listOpenPeerIds()
       : [];
 
+    const fanInBySourceGroup = {};
+    for (const [groupId, count] of this.fanInMessagesBySourceGroup.entries()) {
+      fanInBySourceGroup[groupId] = count;
+    }
+
+    const publisherRateLimitMetrics = this.publisherRateLimits.metricsSnapshot();
+
     return {
       joinedGroups: Array.from(this.peerGroups.keys()),
       seenGossipCount: this.seenGossipIds.size,
       openConnectionCount: openPeerIds.length,
-      globalMaxOpenConnections: this.globalMaxOpenConnections
+      globalMaxOpenConnections: this.globalMaxOpenConnections,
+      fanInBySourceGroup,
+      fanInDuplicateDrops: this.fanInDuplicateDrops,
+      publisherRateLimitMetrics
     };
+  }
+
+  resolvePublisherRateLimitKey(publisherId, senderPublicKey = null) {
+    if (publisherId === this.nodeId) {
+      return this.securityService.publicKeyBundle.signingPublicKey;
+    }
+
+    const peerState = this.securityService.peerPublicKeys.get(publisherId);
+    if (peerState && peerState.signingPublicKey) {
+      return peerState.signingPublicKey;
+    }
+
+    if (senderPublicKey && senderPublicKey.signingPublicKey) {
+      return senderPublicKey.signingPublicKey;
+    }
+
+    return publisherId || null;
+  }
+
+  noteFanInMessage(sourceGroupId) {
+    if (!sourceGroupId) {
+      return;
+    }
+    const current = this.fanInMessagesBySourceGroup.get(sourceGroupId) || 0;
+    this.fanInMessagesBySourceGroup.set(sourceGroupId, current + 1);
+  }
+
+  noteFanInDuplicate(sourceGroupId) {
+    this.fanInDuplicateDrops += 1;
+    if (!sourceGroupId) {
+      return;
+    }
+    const duplicateKey = `${sourceGroupId}:duplicates`;
+    const current = this.fanInMessagesBySourceGroup.get(duplicateKey) || 0;
+    this.fanInMessagesBySourceGroup.set(duplicateKey, current + 1);
+  }
+
+  enforcePublisherPublishRateLimit(publisherId, options = {}) {
+    if (!this.publisherRateLimits.enabled) {
+      return { allowed: true };
+    }
+
+    const publisherKey = this.resolvePublisherRateLimitKey(
+      publisherId,
+      options.senderPublicKey
+    );
+    const result = this.publisherRateLimits.tryConsume(publisherKey, publisherId);
+    if (result.allowed) {
+      return result;
+    }
+
+    const limitEvent = {
+      publisherId,
+      publisherKey,
+      limitedCount: result.limitedCount,
+      bucket: result.bucket,
+      code: 'PUBLISHER_RATE_LIMIT'
+    };
+    this.emit('publisherratelimited', limitEvent);
+
+    const error = new Error(
+      `Publisher rate limit exceeded for ${publisherId || publisherKey}`
+    );
+    error.code = 'PUBLISHER_RATE_LIMIT';
+    error.publisherId = publisherId;
+    error.publisherKey = publisherKey;
+    error.bucket = result.bucket;
+    throw error;
   }
 
   pruneSeenGossip() {
@@ -1376,6 +1479,8 @@ class DignityP2P extends EventEmitter {
       throw new Error(`PeerGroup ${groupId} has not been joined`);
     }
 
+    this.enforcePublisherPublishRateLimit(this.nodeId);
+
     if (this.gossipPublishMinIntervalMs > 0) {
       const lastPublishAt = this.lastGossipPublishAt.get(groupId) || 0;
       const elapsed = this.now() - lastPublishAt;
@@ -1434,6 +1539,8 @@ class DignityP2P extends EventEmitter {
     if (group && group.role !== 'publisher') {
       throw new Error(`Only publisher can bulk-publish to PeerGroup ${groupId}`);
     }
+
+    this.enforcePublisherPublishRateLimit(this.nodeId);
 
     const fanout = typeof options.fanout === 'number'
       ? options.fanout
@@ -1709,9 +1816,11 @@ class DignityP2P extends EventEmitter {
     }
 
     if (this.hasSeenGossip(gossipId)) {
+      this.noteFanInDuplicate(groupId);
       return;
     }
 
+    this.noteFanInMessage(groupId);
     this.markSeenGossip(gossipId);
     await this.dispatchPeerGroupInnerMessage(innerMessageType, innerPayload, {
       groupId,

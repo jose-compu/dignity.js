@@ -2138,5 +2138,44 @@ log('transport chunks at viewer:', transportChunks);
 
 const mse = detectMseSupport();
 log('mse supported:', mse.supported);`
+  },
+  {
+    id: 'publisher-rate-limit',
+    group: 'v122',
+    title: 'Per-publisher publish rate limit',
+    description: 'v1.22.0 (experimental): token bucket on publishToPeerGroup keyed by signing public key; default off.',
+    code: `const { DignityP2P, InMemoryNetworkHub, InMemoryNetworkAdapter } = dignity;
+
+const hub = new InMemoryNetworkHub();
+const security = helpers.fastSecurity({
+  publisherPublishRatePerSecond: 2,
+  publisherPublishBurst: 1
+});
+
+const publisher = new DignityP2P({
+  nodeId: 'publisher',
+  networkAdapter: new InMemoryNetworkAdapter(hub),
+  security
+});
+
+helpers.track(publisher);
+await publisher.start();
+await publisher.joinPeerGroup('feed:rate');
+
+await publisher.publishToPeerGroup('feed:rate', 'timeline:post', { seq: 1 });
+let secondError = null;
+try {
+  await publisher.publishToPeerGroup('feed:rate', 'timeline:post', { seq: 2 });
+} catch (err) {
+  secondError = err;
+}
+
+const metrics = publisher.getPeerGroupStats().publisherRateLimitMetrics;
+const key = publisher.getPublicKey().signingPublicKey;
+log('limited error code:', secondError && secondError.code);
+log('limited count:', metrics.limitedCountByPublisherKey[key]);
+log('bucket tokens:', metrics.bucketByPublisherKey[key].tokens);
+
+await publisher.stop();`
   }
 ];
