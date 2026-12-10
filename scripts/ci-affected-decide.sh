@@ -149,6 +149,21 @@ case "$EVENT" in
     mapfile -t CHANGED < <(git diff --name-only "$BEFORE" HEAD)
     DIFF_BASE="$BEFORE"
     ;;
+  publish)
+    git fetch --tags 2>/dev/null || true
+    if ! PREV="$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null)"; then
+      JEST_MODE=full
+      COVERAGE=true
+      emit coverage true
+      emit jest_mode full
+      emit diff_base ""
+      echo "CI decision: publish with no previous tag → full suite with coverage."
+      exit 0
+    fi
+    mapfile -t CHANGED < <(git diff --name-only "$PREV" HEAD)
+    DIFF_BASE="$PREV"
+    COVERAGE=false
+  ;;
   schedule|workflow_dispatch)
     JEST_MODE=full
     COVERAGE=true

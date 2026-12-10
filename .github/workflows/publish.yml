@@ -15,6 +15,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
@@ -42,7 +44,20 @@ jobs:
           fi
 
       - name: Run tests
-        run: npm test
+        env:
+          CI_DECIDE_EVENT: publish
+        run: |
+          declare -A decide=()
+          while IFS= read -r line; do
+            decide[${line%%=*}]="${line#*=}"
+          done < <(bash scripts/ci-affected-decide.sh | grep -E '^(coverage|jest_mode|diff_base)=')
+          if [ "${decide[coverage]}" = "true" ]; then
+            echo "Publish tests: full suite with coverage (no previous tag or global files since last release tag)."
+            npm test
+          else
+            echo "Publish tests: affected since ${decide[diff_base]} without coverage."
+            npx jest --changedSince="${decide[diff_base]}" --coverage=false
+          fi
 
       - name: Build bundles
         run: npm run build

@@ -32,7 +32,9 @@ After `npm ci`, the `prepare` script points git at `.githooks/` (skipped when `C
 
 **Pushes to `main`** diff against the previous commit (`github.event.before`); affected tests by default, full suite when a global file changed.
 
-**Daily full suite** (`schedule` at 03:00 UTC, or **workflow_dispatch**): Jest with coverage thresholds on Node 18/20/22, browser e2e, and the Node WebRTC contract matrix. Scheduled runs **skip expensive jobs** when `main` had no commits in the last 24 hours; `ci-ok` still passes.
+**Daily full suite** (`schedule` at 03:00 UTC, or **workflow_dispatch**): Jest with coverage thresholds on Node 18/20/22, browser e2e, and the Node WebRTC contract matrix. Scheduled runs **skip expensive jobs** when `main` had no commits in the last 24 hours and no `v*` release tag on `main` points to a commit from that window (so the first daily run after a release still runs the full matrix); `ci-ok` still passes.
+
+**npm publish** (tag `v*` via `publish.yml`): affected Jest since the previous release tag (`git describe --tags --abbrev=0 HEAD^`), without coverage, then `build`; full suite with coverage only when there is no previous tag or a global file changed since that tag. Tag/version, toolchain, Trusted Publishing, and `npm publish --provenance` checks are unchanged.
 
 **Global paths** (force full tests in CI and in pre-push hooks): `package.json`, `package-lock.json`, `.nvmrc`, `jest.config*`, Babel/TypeScript config, `.github/workflows/**`, `tests/fixtures/**`, `tests/helpers/**`, `docs/benchmarks/**`, `docs/openapi-like.json`, `docs/assets/playground-demos.js`, `scripts/ci-affected-decide.sh`, and `.githooks/**`.
 

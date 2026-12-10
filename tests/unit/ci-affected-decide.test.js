@@ -32,4 +32,13 @@ describe('ci-affected-decide.sh', () => {
     expect(result.schedule_quiet).toBe('true');
     expect(result.jest_mode).toBe('skip');
   });
+
+  test('publish decision includes diff_base tag when prior release exists', () => {
+    const result = decide({ CI_DECIDE_EVENT: 'publish' });
+    expect(result.jest_mode).toMatch(/^(full|affected)$/);
+    if (result.jest_mode === 'affected') {
+      expect(result.coverage).toBe('false');
+      expect(result.diff_base).toMatch(/^v\d/);
+    }
+  });
 });

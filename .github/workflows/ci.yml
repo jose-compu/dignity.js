@@ -34,12 +34,25 @@ jobs:
         id: quiet
         if: github.event_name == 'schedule'
         run: |
-          git fetch origin main --depth=50
+          git fetch origin main --tags --depth=100
+          quiet=true
           if git log origin/main --since='24 hours ago' --oneline | grep -q .; then
-            echo "quiet=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "quiet=true" >> "$GITHUB_OUTPUT"
+            quiet=false
+            echo "Main had commits in the last 24 hours."
           fi
+          if [ "$quiet" = true ]; then
+            while IFS= read -r tag; do
+              [ -z "$tag" ] && continue
+              commit="$(git rev-list -n 1 "$tag" 2>/dev/null)" || continue
+              git merge-base --is-ancestor "$commit" origin/main 2>/dev/null || continue
+              if git log -1 "$commit" --since='24 hours ago' --oneline | grep -q .; then
+                quiet=false
+                echo "Release tag ${tag} on main within 24 hours."
+                break
+              fi
+            done < <(git tag -l 'v*')
+          fi
+          echo "quiet=${quiet}" >> "$GITHUB_OUTPUT"
 
       - name: Decide test scope
         id: decide
