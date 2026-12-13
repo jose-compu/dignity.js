@@ -611,25 +611,25 @@ V115_BOUNDS_CHECK = {
     "install": "npm install dignity.js@1.15.0",
 }
 
-V122_BOUNDS_CHECK = {
+V123_BOUNDS_CHECK = {
     "width": DEFAULT_WIDTH,
     "height": DEFAULT_HEIGHT,
-    "version": "1.22.1",
-    "title": "CI speed",
+    "version": "1.23.0",
+    "title": "Delta feeds",
     "date": "December 2026",
     "tagline": "The scalable data layer for decentralized browser apps",
     "highlights": (
-        "Affected-only tests on PRs and main",
-        "Daily full suite when main changes",
-        "Actions pinned to commit SHAs",
+        "Delta feeds with record:delta",
+        "Base and result SHA-512 checks",
+        "Safe fallback to full snapshots",
     ),
     "packages": (),
-    "install": "npm install dignity.js@1.22.1",
+    "install": "npm i dignity.js@1.23.0",
 }
 
 
 def run_bounds_check(logo_path: Path = DEFAULT_LOGO) -> None:
-    layout = _canvas_layout(V122_BOUNDS_CHECK["width"], V122_BOUNDS_CHECK["height"])
+    layout = _canvas_layout(V123_BOUNDS_CHECK["width"], V123_BOUNDS_CHECK["height"])
     canvas = Image.new("RGBA", (layout.width, layout.height), BG + (255,))
     draw = ImageDraw.Draw(canvas)
 
@@ -646,12 +646,12 @@ def run_bounds_check(logo_path: Path = DEFAULT_LOGO) -> None:
         layout,
         text_x=provisional_text_x,
         max_text_w=provisional_max_w,
-        version=V122_BOUNDS_CHECK["version"],
-        title=V122_BOUNDS_CHECK["title"],
-        date=V122_BOUNDS_CHECK["date"],
-        highlights=list(V122_BOUNDS_CHECK["highlights"]),
-        packages=list(V122_BOUNDS_CHECK["packages"]),
-        install_line=V122_BOUNDS_CHECK["install"],
+        version=V123_BOUNDS_CHECK["version"],
+        title=V123_BOUNDS_CHECK["title"],
+        date=V123_BOUNDS_CHECK["date"],
+        highlights=list(V123_BOUNDS_CHECK["highlights"]),
+        packages=list(V123_BOUNDS_CHECK["packages"]),
+        install_line=V123_BOUNDS_CHECK["install"],
     )
 
     block_cy = inner_top + inner_h // 2
@@ -665,17 +665,17 @@ def run_bounds_check(logo_path: Path = DEFAULT_LOGO) -> None:
         layout,
         text_x=text_x,
         max_text_w=max_text_w,
-        version=V122_BOUNDS_CHECK["version"],
-        title=V122_BOUNDS_CHECK["title"],
-        date=V122_BOUNDS_CHECK["date"],
-        highlights=list(V122_BOUNDS_CHECK["highlights"]),
-        packages=list(V122_BOUNDS_CHECK["packages"]),
-        install_line=V122_BOUNDS_CHECK["install"],
+        version=V123_BOUNDS_CHECK["version"],
+        title=V123_BOUNDS_CHECK["title"],
+        date=V123_BOUNDS_CHECK["date"],
+        highlights=list(V123_BOUNDS_CHECK["highlights"]),
+        packages=list(V123_BOUNDS_CHECK["packages"]),
+        install_line=V123_BOUNDS_CHECK["install"],
     )
 
     tagline_runs, _ = _pick_tagline_layout(
         draw,
-        V122_BOUNDS_CHECK["tagline"],
+        V123_BOUNDS_CHECK["tagline"],
         logo_x,
         logo_y,
         logo.width,
@@ -831,7 +831,7 @@ def main() -> None:
 
     if args.check:
         run_bounds_check(logo_path=args.logo)
-        print("Banner bounds check passed (v1.22.1 highlights).")
+        print("Banner bounds check passed (v1.23.0 highlights).")
         return
 
     if args.output is None:

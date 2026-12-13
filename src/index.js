@@ -9,6 +9,11 @@
  * - in-memory adapter utilities for tests and local prototyping
  */
 const DignityP2P = require('./core/dignity-p2p');
+const {
+  computeContentHash,
+  computeRecordDelta,
+  applyRecordDelta
+} = require('./core/record-delta');
 const createDefaultSignalingPool = require('./signaling/create-default-signaling-pool');
 const SignalingPool = require('./signaling/signaling-pool');
 const WebSocketSignalingProvider = require('./signaling/websocket-signaling-provider');
@@ -207,6 +212,9 @@ const {
 
 module.exports = {
   DignityP2P,
+  computeContentHash,
+  computeRecordDelta,
+  applyRecordDelta,
   createDefaultSignalingPool,
   SignalingPool,
   WebSocketSignalingProvider,

@@ -54,6 +54,23 @@ declare module 'dignity.js' {
     version: number;
   }
 
+  /** @experimental v1.23.0 — `record:delta` wire payload */
+  export interface RecordDeltaPayload {
+    id: string;
+    baseHash: string;
+    hash: string;
+    patch: JsonObject;
+    unset?: string[];
+    ownerId: string;
+    collaboratorIds?: string[];
+    createdAt: number;
+    updatedAt: number;
+    deletedAt?: number | null;
+    version: number;
+    verificationHash?: string;
+    verificationVersion?: string;
+  }
+
   export interface CrudOptions {
     id?: string;
     collaborators?: string[];
@@ -153,6 +170,12 @@ declare module 'dignity.js' {
     acceptProposal(proposal: Proposal, options?: CrudOptions): Promise<DignityRecord>;
     rejectProposal(proposal: Proposal, reason?: string): Promise<void>;
     pushRecordSnapshot(collection: string, id: string, options?: CrudOptions): Promise<DignityRecord>;
+    /** @experimental v1.23.0 — compact field-level record sync via `record:delta` messages */
+    pushRecordDelta(collection: string, id: string, previousDataOrHash: JsonObject | string, options?: CrudOptions & { patch?: JsonObject; unset?: string[]; previousData?: JsonObject }): Promise<RecordDeltaPayload>;
+    /** @experimental v1.23.0 */
+    publishRecordDeltaToPeerGroup(groupId: string, collection: string, id: string, previousDataOrHash: JsonObject | string, options?: JsonObject): Promise<JsonObject>;
+    buildRecordDeltaPayload(record: DignityRecord, previousDataOrHash: JsonObject | string, options?: JsonObject): RecordDeltaPayload;
+    applyIncomingRecordDelta(collection: string, delta: RecordDeltaPayload, options?: JsonObject): boolean;
     restoreRecord(collection: string, record: DignityRecord | DeletedStub, options?: JsonObject): DignityRecord | DeletedStub | null;
     getRecordPeerIds(collection: string, id: string, options?: JsonObject): string[];
     registerVerification(collection: string, options: VerificationOptions): VerificationEntry;
@@ -192,7 +215,7 @@ declare module 'dignity.js' {
     publishToPeerGroup(groupId: string, innerMessageType: string, innerPayload: unknown, options?: JsonObject): Promise<void>;
     publishPeerGroupBulk(groupId: string, innerMessageType: string, innerPayload: unknown, options?: JsonObject): Promise<void>;
     publishPeerGroupCheckpoint(groupId: string, options?: JsonObject): Promise<void>;
-    publishRecordToPeerGroup(groupId: string, collection: string, id: string, options?: JsonObject): Promise<void>;
+    publishRecordToPeerGroup(groupId: string, collection: string, id: string, options?: JsonObject): Promise<JsonObject>;
     getPeerGroupConfig(groupId: string): JsonObject | null;
     getPeerGroupStats(): PeerGroupStats;
     on<K extends keyof DignityP2PEventMap>(event: K, listener: (payload: DignityP2PEventMap[K]) => void): this;
@@ -357,6 +380,13 @@ declare module 'dignity.js' {
   export function attachErrorPanel(container: HTMLElement, host: DignityAppHost, options?: JsonObject): JsonObject;
   export function sanitizeCaptureMessage(message: unknown, maxLength?: number): string;
   export function sanitizeCaptureValue(value: unknown, maxDepth?: number): unknown;
+
+  /** @experimental v1.23.0 */
+  export function computeContentHash(data: JsonObject): string;
+  /** @experimental v1.23.0 */
+  export function computeRecordDelta(previousData: JsonObject, nextData: JsonObject): RecordDeltaPayload;
+  /** @experimental v1.23.0 */
+  export function applyRecordDelta(data: JsonObject, delta: Pick<RecordDeltaPayload, 'patch' | 'unset'>): JsonObject;
 
   export function hashVerificationCode(code: unknown, options?: { policy?: CompatibilityPolicy; reflective?: boolean }): string;
   export function normalizeVerificationCode(code: unknown): string;
