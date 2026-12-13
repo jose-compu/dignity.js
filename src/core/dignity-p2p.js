@@ -43,14 +43,11 @@ const {
   buildVerificationPresenceMetadata,
   buildPublisherVerificationPresenceMetadata
 } = require('../security/verification-code');
-
-function computeContentHash(data) {
-  const canonical = stableStringify(data || {});
-  const bytes = naclUtil.decodeUTF8(canonical);
-  const hash = nacl.hash(bytes);
-  const hex = Array.from(hash, (b) => b.toString(16).padStart(2, '0')).join('');
-  return `sha512:${hex}`;
-}
+const {
+  computeContentHash,
+  computeRecordDelta,
+  applyRecordDelta
+} = require('./record-delta');
 
 /**
  * Core node API for replicated object collections.
@@ -67,6 +64,7 @@ function computeContentHash(data) {
  * - joinDiscovery(scope, { bootstrapPeerIds })
  * - broadcastMessage(type, payload, { connectToPeers, broadcastScope })
  * - pushRecordSnapshot(collection, id, options) — full record sync for late joiners
+ * - pushRecordDelta(collection, id, previousDataOrHash, options) — compact field-level sync (experimental)
  * - getRecordPeerIds(collection, id) — owner + collaborators for connectToPeers
  * - joinPeerGroup(groupId) / publishToPeerGroup(groupId, type, payload) — scalable gossip PubSub
  *
@@ -1080,9 +1078,10 @@ class DignityP2P extends EventEmitter {
 
   async broadcastMessage(messageType, payload, securityContext = {}) {
     if (
-      messageType === 'operation'
-      && payload
-      && payload.actorId === this.nodeId
+      (messageType === 'operation'
+        && payload
+        && payload.actorId === this.nodeId)
+      || messageType === 'record:delta'
     ) {
       this.enforcePublisherPublishRateLimit(this.nodeId);
     }
@@ -1957,6 +1956,28 @@ class DignityP2P extends EventEmitter {
       return;
     }
 
+    if (innerMessageType === 'record:delta') {
+      const { collectionName, delta } = innerPayload || {};
+      if (collectionName && delta) {
+        const applied = this.applyIncomingRecordDelta(collectionName, delta, {
+          rejectOnHashMismatch: true,
+          rejectOnOwnershipMismatch: true,
+          via: 'peer-group',
+          senderId: context.senderId
+        });
+        if (applied) {
+          this.emit('change', {
+            kind: 'delta',
+            collection: collectionName,
+            id: delta.id,
+            via: 'peer-group',
+            groupId: context.groupId
+          });
+        }
+      }
+      return;
+    }
+
     this.emit('peergroupmessage', {
       groupId: context.groupId,
       senderId: context.senderId,
@@ -2234,6 +2255,27 @@ class DignityP2P extends EventEmitter {
       return;
     }
 
+    if (decrypted.messageType === 'record:delta') {
+      const payload = decrypted.payload || {};
+      const { collectionName, delta } = payload;
+
+      if (collectionName && delta) {
+        const applied = this.applyIncomingRecordDelta(collectionName, delta, {
+          rejectOnHashMismatch: true,
+          via: 'direct-mesh',
+          senderId: decrypted.senderId
+        });
+        if (applied) {
+          this.emit('change', {
+            kind: 'delta',
+            collection: collectionName,
+            id: delta.id
+          });
+        }
+      }
+      return;
+    }
+
     if (decrypted.messageType === 'presence:announce') {
       const payload = decrypted.payload || {};
       const scope = payload.scope || 'main';
@@ -2472,6 +2514,225 @@ class DignityP2P extends EventEmitter {
     });
 
     return true;
+  }
+
+  buildRecordDeltaPayload(raw, previousDataOrHash, options = {}) {
+    if (!raw || raw.deletedAt) {
+      throw new Error('Cannot build delta for missing or deleted record');
+    }
+
+    const currentData = raw.data || {};
+    const currentHash = raw.hash || computeContentHash(currentData);
+
+    let baseHash;
+    let patch;
+    let unset;
+
+    if (typeof previousDataOrHash === 'string') {
+      baseHash = previousDataOrHash;
+      patch = options.patch ?? {};
+      unset = options.unset ?? [];
+      if (options.previousData) {
+        if (computeContentHash(options.previousData) !== baseHash) {
+          throw new Error('previousData does not match baseHash');
+        }
+        const applied = applyRecordDelta(options.previousData, { patch, unset });
+        if (computeContentHash(applied) !== currentHash) {
+          throw new Error('patch/unset do not match current record hash');
+        }
+      }
+    } else if (previousDataOrHash && typeof previousDataOrHash === 'object') {
+      const computed = computeRecordDelta(previousDataOrHash, currentData);
+      baseHash = computed.baseHash;
+      patch = computed.patch;
+      unset = computed.unset ?? [];
+      if (computed.hash !== currentHash) {
+        throw new Error('Computed delta hash does not match current record');
+      }
+    } else {
+      throw new Error('previousDataOrHash must be previous record data or a baseHash string');
+    }
+
+    const delta = {
+      id: raw.id,
+      baseHash,
+      hash: currentHash,
+      patch,
+      ownerId: raw.ownerId,
+      collaboratorIds: Array.isArray(raw.collaboratorIds) ? [...raw.collaboratorIds] : [],
+      createdAt: raw.createdAt,
+      updatedAt: raw.updatedAt,
+      deletedAt: raw.deletedAt || null,
+      version: raw.version
+    };
+
+    if (unset.length > 0) {
+      delta.unset = unset;
+    }
+
+    const verificationEntry = this.resolveVerificationEntry(
+      options.collectionName || raw.collection,
+      this.nodeId
+    );
+    if (verificationEntry) {
+      delta.verificationHash = verificationEntry.hash;
+      if (verificationEntry.version) {
+        delta.verificationVersion = verificationEntry.version;
+      }
+    }
+
+    return delta;
+  }
+
+  applyIncomingRecordDelta(collectionName, delta, options = {}) {
+    if (!delta || !delta.id) {
+      return false;
+    }
+
+    if (options.senderId && !this.checkVerificationOnIngest(collectionName, {
+      verificationHash: delta.verificationHash,
+      verificationVersion: delta.verificationVersion
+    }, options.senderId)) {
+      return false;
+    }
+
+    const collection = this.getCollection(collectionName);
+    const current = collection.get(delta.id);
+
+    if (!current || current.deletedAt) {
+      this.emit('warning', {
+        type: 'delta-base-mismatch',
+        collection: collectionName,
+        id: delta.id,
+        baseHash: delta.baseHash,
+        hint: 'Peer is missing the record or baseHash mismatched; pushRecordSnapshot from the owner to catch up.',
+        via: options.via || null
+      });
+      return false;
+    }
+
+    const currentHash = current.hash || computeContentHash(current.data || {});
+    if (currentHash !== delta.baseHash) {
+      this.emit('warning', {
+        type: 'delta-base-mismatch',
+        collection: collectionName,
+        id: delta.id,
+        baseHash: delta.baseHash,
+        localHash: currentHash,
+        hint: 'Peer is missing the record or baseHash mismatched; pushRecordSnapshot from the owner to catch up.',
+        via: options.via || null
+      });
+      return false;
+    }
+
+    if (current.version >= delta.version) {
+      return false;
+    }
+
+    const rejectOnOwnershipMismatch = options.rejectOnOwnershipMismatch === true;
+    if (
+      rejectOnOwnershipMismatch
+      && delta.ownerId
+      && current.ownerId !== delta.ownerId
+    ) {
+      this.emit('warning', {
+        type: 'ownership-mismatch',
+        collection: collectionName,
+        id: delta.id,
+        currentOwnerId: current.ownerId,
+        advertisedOwnerId: delta.ownerId,
+        via: options.via || null
+      });
+      return false;
+    }
+
+    const restoredData = applyRecordDelta(current.data, {
+      patch: delta.patch,
+      unset: delta.unset
+    });
+    const computedHash = computeContentHash(restoredData);
+    const rejectOnHashMismatch = options.rejectOnHashMismatch === true;
+
+    if (!delta.hash) {
+      this.emit('warning', {
+        type: 'content-hash-missing',
+        collection: collectionName,
+        id: delta.id,
+        via: options.via || null
+      });
+      if (rejectOnHashMismatch) {
+        return false;
+      }
+    } else if (delta.hash !== computedHash) {
+      this.emit('warning', {
+        type: 'content-hash-mismatch',
+        collection: collectionName,
+        id: delta.id,
+        advertisedHash: delta.hash,
+        computedHash,
+        via: options.via || null
+      });
+      if (rejectOnHashMismatch) {
+        return false;
+      }
+    }
+
+    collection.set(delta.id, {
+      id: delta.id,
+      ownerId: delta.ownerId,
+      collaboratorIds: this.normalizeCollaboratorIds(delta.collaboratorIds),
+      data: restoredData,
+      hash: computedHash,
+      createdAt: delta.createdAt,
+      updatedAt: delta.updatedAt,
+      deletedAt: delta.deletedAt || null,
+      version: delta.version
+    });
+
+    return true;
+  }
+
+  async pushRecordDelta(collectionName, id, previousDataOrHash, options = {}) {
+    const collection = this.getCollection(collectionName);
+    const raw = collection.get(id);
+
+    if (!raw || raw.deletedAt) {
+      throw new Error(`Object ${id} does not exist in ${collectionName}`);
+    }
+
+    const delta = this.buildRecordDeltaPayload(raw, previousDataOrHash, {
+      ...options,
+      collectionName
+    });
+
+    await this.broadcastMessage('record:delta', { collectionName, delta }, {
+      broadcastScope: options.broadcastScope || this.resolveBroadcastScope({
+        messageType: 'record:delta',
+        collectionName,
+        id
+      }),
+      connectToPeers: this.resolveReplicationPeers(collectionName, id, options, { fromRecord: raw })
+    });
+
+    return delta;
+  }
+
+  async publishRecordDeltaToPeerGroup(groupId, collectionName, id, previousDataOrHash, options = {}) {
+    const collection = this.getCollection(collectionName);
+    const raw = collection.get(id);
+    if (!raw || raw.deletedAt) {
+      throw new Error(`Object ${id} does not exist in ${collectionName}`);
+    }
+
+    const delta = this.buildRecordDeltaPayload(raw, previousDataOrHash, {
+      ...options,
+      collectionName
+    });
+
+    return this.publishToPeerGroup(groupId, 'record:delta', {
+      collectionName,
+      delta
+    }, options);
   }
 
   async pushRecordSnapshot(collectionName, id, options = {}) {

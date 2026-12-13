@@ -483,6 +483,52 @@ await host.stop();
 await joiner.stop();`
   },
   {
+    id: 'record-delta-feed',
+    group: 'v123',
+    title: 'Record delta feed (v1.23.0)',
+    description: 'Experimental record:delta — patch fields when the receiver already has the baseHash; falls back to pushRecordSnapshot on mismatch.',
+    code: `const { DignityP2P, InMemoryNetworkHub, InMemoryNetworkAdapter, computeRecordDelta } = dignity;
+
+const hub = new InMemoryNetworkHub();
+const security = helpers.fastSecurity();
+
+const owner = new DignityP2P({ nodeId: 'owner', networkAdapter: new InMemoryNetworkAdapter(hub), security });
+const peer = new DignityP2P({ nodeId: 'peer', networkAdapter: new InMemoryNetworkAdapter(hub), security });
+helpers.track(owner, peer);
+await owner.start();
+await peer.start();
+
+const baseData = { score: 0, title: 'match' };
+await owner.create('matches', baseData, { id: 'm1' });
+await owner.pushRecordSnapshot('matches', 'm1', { connectToPeers: ['peer'] });
+await helpers.sleep(30);
+
+const before = owner.read('matches', 'm1');
+owner.applyOperation({
+  opId: 'delta-demo-op',
+  kind: 'update',
+  collectionName: 'matches',
+  id: 'm1',
+  actorId: 'owner',
+  timestamp: owner.now(),
+  baseVersion: before.version,
+  payload: { score: 1 }
+});
+
+const deltaPreview = computeRecordDelta(baseData, owner.read('matches', 'm1').data);
+log('delta patch keys:', Object.keys(deltaPreview.patch));
+
+await owner.pushRecordDelta('matches', 'm1', baseData, { connectToPeers: ['peer'] });
+await helpers.sleep(40);
+
+const remote = peer.read('matches', 'm1');
+log('peer score:', remote?.data?.score);
+log('hashes match:', remote?.hash === owner.read('matches', 'm1').hash);
+
+await owner.stop();
+await peer.stop();`
+  },
+  {
     id: 'peerjs-ice-config',
     group: 'patterns',
     title: 'PeerJS iceServers config',
