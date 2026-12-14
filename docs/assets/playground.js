@@ -52,11 +52,12 @@ function populateFeatureSelect() {
     v117: 'v1.21.0 webcodecs capture',
     v122: 'v1.22.0 publisher limits',
     v123: 'v1.23.0 record deltas',
+    v124: 'v1.24.0 delta resync',
     patterns: 'Browser patterns',
     apps: 'Dignity Apps'
   };
 
-  const order = ['core', 'v013', 'v140', 'v150', 'v160', 'v180', 'v190', 'v110', 'v111', 'v112', 'v113', 'v114', 'v116', 'v117', 'v122', 'v123', 'patterns', 'apps'];
+  const order = ['core', 'v013', 'v140', 'v150', 'v160', 'v180', 'v190', 'v110', 'v111', 'v112', 'v113', 'v114', 'v116', 'v117', 'v122', 'v123', 'v124', 'patterns', 'apps'];
   const seen = new Set(order);
   for (const key of groups.keys()) {
     if (!seen.has(key)) {

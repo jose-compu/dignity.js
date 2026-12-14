@@ -60,7 +60,7 @@ The Scalable Data Layer of the Decentralized Browser Application Ecosystem.
 - Team/subapp scoped broadcast passwords (`broadcastScope` + `broadcastPasswords`)
 - Optimistic concurrency helpers (`expectedVersion`, `updateWithRetry`, `conflict` events)
 - PeerJS mesh bootstrap: connect before announce/broadcast, auto `publicKey` in presence
-- Late-joiner sync via `pushRecordSnapshot` (full record catch-up when create was missed); optional experimental `pushRecordDelta` / `record:delta` for field-level updates when peers share the same `baseHash` (v1.23.0)
+- Late-joiner sync via `pushRecordSnapshot` (full record catch-up when create was missed); optional experimental `pushRecordDelta` / `record:delta` for field-level updates when peers share the same `baseHash`; optional `deltaAutoResync` requests snapshots on mismatch (v1.24.0)
 - Content hashes on active records via `record.hash` (`sha512:` over canonicalized `data`)
 - Auto `connectToPeers` on create/update/delete replication (owner + collaborators)
 - Optional IndexedDB persistence for browser reload survival
@@ -68,6 +68,7 @@ The Scalable Data Layer of the Decentralized Browser Application Ecosystem.
 - **Live P2P AV streaming (v1.19.0)** — WebRTC signaling + data channel transport; public signed chunks (**v3** signed `rendition` on HD/FHD ladders, v2 `keyframe`, v1 legacy) plus `sealPrivateMediaChunk` / `openPrivateMediaChunk` for `private-single`, `private-list`, and `combined`; **browser capture** (Opus `AudioEncoder` on `A0`, `createWebCodecsAudioDecoder`, `createMsePlayer`, transport-backed `stream-webcodecs-capture`; H.264/VP8/AV1 SVC when supported; RFC 8888 RTCP + WHIP RTP depacketization); **simulcast origin publish** (`publishSimulcastTick`, per-layer sequences, multi-layer Node ingest); **standard ingest** (`demuxMpegTs`, `createMpegTsIngest`, `createHlsIngest`, `createRtmpIngest`, `createSrtIngest`, `createWhipIngest` on `dignity.js/node`); **scale simulation** (`runScaleSimulation` with uniform vs capacity child assignment); **`assignRelayChildren`** capacity-aware fan-out; `createBandwidthEstimator`, `createLayerSelector`, `createPlayoutBuffer`, `createRelayLayerPolicy`, `runSimulcastLoadTrace`, and `createReceiverReport`; browser-safe `parseAnnexBAccessUnits` / `parseFmp4Fragments`; sender-key epoch rotation; **Node.js stream origin** with optional ffmpeg-framed Annex-B/fMP4 via `dignity.js/node`; optional native WebRTC peer (`createNodeWebRTCPeerFactory`, `getNodeWebRTCBackendStatus` — install `npm install node-datachannel` and/or `npm install werift`; see [live-streaming design](./docs/live-streaming-design.md#node-webrtc-backends)) ([#152](https://github.com/jose-compu/dignity.js/issues/152), [#159](https://github.com/jose-compu/dignity.js/issues/159)). Playground: `stream-webcodecs-capture`, `stream-capacity-relays`, `stream-scale-sim`, `stream-ingest-mpegts`, `stream-simulcast-load`, `stream-relay-degrade`, `stream-adaptive-layers`; Node: `npm run example:node-webrtc`, `example:scale-sim`, `example:ingest-mpegts`, `example:ingest-whip`, `example:simulcast-load`, `example:relay-degrade`, `example:adaptive-layer`, `example:node-stream`, `example:node-private-stream`, `example:node-framed-stream`.
 - **PeerGroup gossip** — scalable PubSub for high-fanout feeds (spectators, timelines); default `maxHops: 64`
 - **CQRS tiers (v0.8+)** — live core (5k cap) + bulk tail per publisher; signed domain events on every write
+- **v1.24.0** — Experimental delta auto-resync (`record:snapshot-request`, `deltaAutoResync`, metrics on `getPeerGroupStats()`) and batched `record:deltas` (`pushRecordDeltas`, PeerGroup gossip)
 - **v1.23.0** — Experimental `record:delta` feeds (`pushRecordDelta`, PeerGroup gossip, SHA-512 base/result checks, snapshot fallback)
 - **v1.22.1** — CI speed: affected-only tests on PRs and main, daily full suite, git hooks (patch; no API changes)
 - **v1.22.0** — Per-publisher publish rate limits (token bucket, default off), fan-in metrics on `getPeerGroupStats()`, and the [examples index](./examples/README.md) (#132)
@@ -544,6 +545,8 @@ Library helpers:
 - `broadcastMessage(..., { connectToPeers })` — connect, then broadcast
 - `node.pushRecordSnapshot(collection, id, options)` — send full record state to late joiners
 - `node.pushRecordDelta(collection, id, previousDataOrHash, options)` — experimental compact `record:delta` when peers already hold the base state (see `api-stability.md`)
+- `node.pushRecordDeltas(collection, entries, options)` — experimental batched `record:deltas` (v1.24.0)
+- Security option `deltaAutoResync` — optional `record:snapshot-request` on delta mismatch (v1.24.0, default off)
 - `create` / `update` / `remove` auto-connect to record peers when `connectToPeers` is omitted
 - Presence metadata automatically includes `publicKey`; remote keys are trusted from presence and message envelopes (direct messages work without manual `registerPeerPublicKey`)
 

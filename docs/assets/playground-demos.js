@@ -529,6 +529,103 @@ await owner.stop();
 await peer.stop();`
   },
   {
+    id: 'record-delta-resync',
+    group: 'v124',
+    title: 'Record delta auto-resync (v1.24.0)',
+    description: 'deltaAutoResync sends record:snapshot-request on baseHash mismatch; owner answers with a full snapshot and peers converge.',
+    code: `const { DignityP2P, InMemoryNetworkHub, InMemoryNetworkAdapter } = dignity;
+
+const hub = new InMemoryNetworkHub();
+const security = { ...helpers.fastSecurity(), deltaAutoResync: true, deltaResyncCooldownMs: 5000 };
+
+const owner = new DignityP2P({ nodeId: 'owner', networkAdapter: new InMemoryNetworkAdapter(hub), security });
+const peer = new DignityP2P({ nodeId: 'peer', networkAdapter: new InMemoryNetworkAdapter(hub), security });
+helpers.track(owner, peer);
+await owner.start();
+await peer.start();
+
+const baseData = { score: 0 };
+await owner.create('matches', baseData, { id: 'm1' });
+await owner.pushRecordSnapshot('matches', 'm1', { connectToPeers: ['peer'] });
+await helpers.sleep(30);
+
+const before = owner.read('matches', 'm1');
+owner.applyOperation({
+  opId: 'resync-demo',
+  kind: 'update',
+  collectionName: 'matches',
+  id: 'm1',
+  actorId: 'owner',
+  timestamp: owner.now(),
+  baseVersion: before.version,
+  payload: { score: 3 }
+});
+
+peer.getCollection('matches').set('m1', {
+  ...peer.read('matches', 'm1'),
+  data: { score: 99 },
+  hash: dignity.computeContentHash({ score: 99 })
+});
+
+await owner.pushRecordDelta('matches', 'm1', baseData, { connectToPeers: ['peer'] });
+await helpers.sleep(60);
+
+const remote = peer.read('matches', 'm1');
+log('peer score after resync:', remote?.data?.score);
+log('metrics:', peer.getPeerGroupStats().deltaResyncMetrics);
+
+await owner.stop();
+await peer.stop();`
+  },
+  {
+    id: 'record-delta-batch',
+    group: 'v124',
+    title: 'Batched record deltas (v1.24.0)',
+    description: 'pushRecordDeltas ships multiple record:delta payloads in one record:deltas message.',
+    code: `const { DignityP2P, InMemoryNetworkHub, InMemoryNetworkAdapter } = dignity;
+
+const hub = new InMemoryNetworkHub();
+const security = helpers.fastSecurity();
+
+const owner = new DignityP2P({ nodeId: 'owner', networkAdapter: new InMemoryNetworkAdapter(hub), security });
+const peer = new DignityP2P({ nodeId: 'peer', networkAdapter: new InMemoryNetworkAdapter(hub), security });
+helpers.track(owner, peer);
+await owner.start();
+await peer.start();
+
+await owner.create('rows', { n: 1 }, { id: 'a' });
+await owner.create('rows', { n: 10 }, { id: 'b' });
+await owner.pushRecordSnapshot('rows', 'a', { connectToPeers: ['peer'] });
+await owner.pushRecordSnapshot('rows', 'b', { connectToPeers: ['peer'] });
+await helpers.sleep(30);
+
+for (const id of ['a', 'b']) {
+  const rec = owner.read('rows', id);
+  owner.applyOperation({
+    opId: 'batch-' + id,
+    kind: 'update',
+    collectionName: 'rows',
+    id,
+    actorId: 'owner',
+    timestamp: owner.now(),
+    baseVersion: rec.version,
+    payload: { n: rec.data.n + 1 }
+  });
+}
+
+await owner.pushRecordDeltas('rows', [
+  { id: 'a', previousDataOrHash: { n: 1 } },
+  { id: 'b', previousDataOrHash: { n: 10 } }
+], { connectToPeers: ['peer'] });
+await helpers.sleep(40);
+
+log('peer a:', peer.read('rows', 'a')?.data);
+log('peer b:', peer.read('rows', 'b')?.data);
+
+await owner.stop();
+await peer.stop();`
+  },
+  {
     id: 'peerjs-ice-config',
     group: 'patterns',
     title: 'PeerJS iceServers config',

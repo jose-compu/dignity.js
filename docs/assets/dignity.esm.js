@@ -11532,6 +11532,27 @@ var require_dignity_p2p = __commonJS({
           burst: this.publisherPublishBurst,
           now: () => this.now()
         });
+        this.deltaAutoResync = security && security.deltaAutoResync === true;
+        this.deltaResyncCooldownMs = security && typeof security.deltaResyncCooldownMs === "number" ? security.deltaResyncCooldownMs : 5e3;
+        this.deltaResyncMaxInFlight = security && typeof security.deltaResyncMaxInFlight === "number" ? security.deltaResyncMaxInFlight : 32;
+        const deltaResyncAnswerRate = security && typeof security.deltaResyncAnswerRatePerSecond === "number" ? security.deltaResyncAnswerRatePerSecond : 2;
+        const deltaResyncAnswerBurst = security && typeof security.deltaResyncAnswerBurst === "number" ? security.deltaResyncAnswerBurst : Math.max(deltaResyncAnswerRate * 2, 4);
+        this.deltaResyncAnswerRateLimits = new PublisherRateLimitRegistry({
+          ratePerSecond: deltaResyncAnswerRate,
+          burst: deltaResyncAnswerBurst,
+          now: () => this.now()
+        });
+        this.deltaResyncLastRequestAt = /* @__PURE__ */ new Map();
+        this.deltaResyncInFlight = /* @__PURE__ */ new Set();
+        this.deltaResyncPendingByRecord = /* @__PURE__ */ new Map();
+        this.deltaResyncMetrics = {
+          requested: 0,
+          answered: 0,
+          completed: 0,
+          suppressedCooldown: 0,
+          suppressedInFlight: 0,
+          suppressedAnswerRateLimit: 0
+        };
         this.fanInMessagesBySourceGroup = /* @__PURE__ */ new Map();
         this.fanInDuplicateDrops = 0;
         this.lastGossipPublishAt = /* @__PURE__ */ new Map();
@@ -12323,7 +12344,7 @@ var require_dignity_p2p = __commonJS({
         return results;
       }
       async broadcastMessage(messageType, payload, securityContext = {}) {
-        if (messageType === "operation" && payload && payload.actorId === this.nodeId || messageType === "record:delta") {
+        if (messageType === "operation" && payload && payload.actorId === this.nodeId || messageType === "record:delta" || messageType === "record:deltas") {
           this.enforcePublisherPublishRateLimit(this.nodeId);
         }
         const connectToPeers = securityContext.connectToPeers;
@@ -12387,8 +12408,142 @@ var require_dignity_p2p = __commonJS({
           globalMaxOpenConnections: this.globalMaxOpenConnections,
           fanInBySourceGroup,
           fanInDuplicateDrops: this.fanInDuplicateDrops,
-          publisherRateLimitMetrics
+          publisherRateLimitMetrics,
+          deltaResyncMetrics: { ...this.deltaResyncMetrics }
         };
+      }
+      deltaResyncTrackingKey(peerId, collectionName, recordId) {
+        return `${peerId}\0${collectionName}\0${recordId}`;
+      }
+      maybeRequestRecordSnapshotAfterDeltaMismatch(collectionName, delta, options = {}) {
+        if (!this.deltaAutoResync) {
+          return;
+        }
+        const targetPeerId = options.resyncTargetId || options.senderId;
+        if (!targetPeerId || targetPeerId === this.nodeId) {
+          return;
+        }
+        const recordId = delta.id;
+        const trackingKey = this.deltaResyncTrackingKey(targetPeerId, collectionName, recordId);
+        const now = this.now();
+        const lastRequestAt = this.deltaResyncLastRequestAt.get(trackingKey) || 0;
+        if (now - lastRequestAt < this.deltaResyncCooldownMs) {
+          this.deltaResyncMetrics.suppressedCooldown += 1;
+          return;
+        }
+        if (this.deltaResyncInFlight.size >= this.deltaResyncMaxInFlight) {
+          this.deltaResyncMetrics.suppressedInFlight += 1;
+          return;
+        }
+        if (this.deltaResyncInFlight.has(trackingKey)) {
+          this.deltaResyncMetrics.suppressedCooldown += 1;
+          return;
+        }
+        const collection = this.getCollection(collectionName);
+        const current = collection.get(recordId);
+        const haveHash = current && !current.deletedAt ? current.hash || computeContentHash(current.data || {}) : null;
+        this.deltaResyncLastRequestAt.set(trackingKey, now);
+        this.deltaResyncInFlight.add(trackingKey);
+        this.deltaResyncPendingByRecord.set(trackingKey, {
+          peerId: targetPeerId,
+          collectionName,
+          recordId,
+          requestedAt: now,
+          via: options.via || null
+        });
+        this.deltaResyncMetrics.requested += 1;
+        this.emit("warning", {
+          type: "delta-resync-requested",
+          collection: collectionName,
+          id: recordId,
+          peerId: targetPeerId,
+          haveHash,
+          via: options.via || null
+        });
+        this.sendRecordSnapshotRequest(targetPeerId, collectionName, recordId, haveHash).catch((error) => {
+          this.emit("warning", {
+            type: "delta-resync-request-failed",
+            collection: collectionName,
+            id: recordId,
+            peerId: targetPeerId,
+            error
+          });
+        }).finally(() => {
+          this.deltaResyncInFlight.delete(trackingKey);
+        });
+      }
+      async sendRecordSnapshotRequest(targetPeerId, collectionName, recordId, haveHash) {
+        await this.sendDirectMessage(targetPeerId, "record:snapshot-request", {
+          collectionName,
+          recordId,
+          haveHash
+        });
+      }
+      async handleIncomingRecordSnapshotRequest(payload, requesterId) {
+        if (!requesterId || !payload) {
+          return;
+        }
+        if (this.deltaResyncAnswerRateLimits.enabled) {
+          const verdict = this.deltaResyncAnswerRateLimits.tryConsume(`answer:${requesterId}`);
+          if (!verdict.allowed) {
+            this.deltaResyncMetrics.suppressedAnswerRateLimit += 1;
+            return;
+          }
+        }
+        const { collectionName, recordId } = payload;
+        if (!collectionName || !recordId) {
+          return;
+        }
+        const collection = this.getCollection(collectionName);
+        const raw = collection.get(recordId);
+        if (!raw || raw.deletedAt) {
+          return;
+        }
+        this.deltaResyncMetrics.answered += 1;
+        await this.sendRecordSnapshotToPeer(requesterId, collectionName, recordId);
+      }
+      async sendRecordSnapshotToPeer(targetPeerId, collectionName, id) {
+        const collection = this.getCollection(collectionName);
+        const raw = collection.get(id);
+        if (!raw || raw.deletedAt) {
+          throw new Error(`Object ${id} does not exist in ${collectionName}`);
+        }
+        const record = {
+          id: raw.id,
+          ownerId: raw.ownerId,
+          collaboratorIds: Array.isArray(raw.collaboratorIds) ? [...raw.collaboratorIds] : [],
+          data: { ...raw.data || {} },
+          hash: raw.hash || computeContentHash(raw.data || {}),
+          createdAt: raw.createdAt,
+          updatedAt: raw.updatedAt,
+          deletedAt: raw.deletedAt || null,
+          version: raw.version
+        };
+        const verificationEntry = this.resolveVerificationEntry(collectionName, this.nodeId);
+        if (verificationEntry) {
+          record.verificationHash = verificationEntry.hash;
+          if (verificationEntry.version) {
+            record.verificationVersion = verificationEntry.version;
+          }
+        }
+        await this.sendDirectMessage(targetPeerId, "record:snapshot", { collectionName, record });
+        return record;
+      }
+      noteDeltaResyncCompleted(collectionName, recordId, peerId) {
+        const trackingKey = this.deltaResyncTrackingKey(peerId, collectionName, recordId);
+        const pending = this.deltaResyncPendingByRecord.get(trackingKey);
+        if (!pending) {
+          return;
+        }
+        this.deltaResyncPendingByRecord.delete(trackingKey);
+        this.deltaResyncMetrics.completed += 1;
+        this.emit("warning", {
+          type: "delta-resync-completed",
+          collection: collectionName,
+          id: recordId,
+          peerId,
+          via: pending.via || null
+        });
       }
       resolvePublisherRateLimitKey(publisherId, senderPublicKey = null) {
         if (publisherId === this.nodeId) {
@@ -13039,11 +13194,13 @@ var require_dignity_p2p = __commonJS({
         if (innerMessageType === "record:delta") {
           const { collectionName, delta } = innerPayload || {};
           if (collectionName && delta) {
+            const resyncTargetId = context.publisherId && context.publisherId !== this.nodeId ? context.publisherId : context.senderId;
             const applied = this.applyIncomingRecordDelta(collectionName, delta, {
               rejectOnHashMismatch: true,
               rejectOnOwnershipMismatch: true,
               via: "peer-group",
-              senderId: context.senderId
+              senderId: context.senderId,
+              resyncTargetId
             });
             if (applied) {
               this.emit("change", {
@@ -13053,6 +13210,34 @@ var require_dignity_p2p = __commonJS({
                 via: "peer-group",
                 groupId: context.groupId
               });
+            }
+          }
+          return;
+        }
+        if (innerMessageType === "record:deltas") {
+          const { collectionName, deltas } = innerPayload || {};
+          if (collectionName && Array.isArray(deltas)) {
+            const resyncTargetId = context.publisherId && context.publisherId !== this.nodeId ? context.publisherId : context.senderId;
+            for (const delta of deltas) {
+              if (!delta || !delta.id) {
+                continue;
+              }
+              const applied = this.applyIncomingRecordDelta(collectionName, delta, {
+                rejectOnHashMismatch: true,
+                rejectOnOwnershipMismatch: true,
+                via: "peer-group",
+                senderId: context.senderId,
+                resyncTargetId
+              });
+              if (applied) {
+                this.emit("change", {
+                  kind: "delta",
+                  collection: collectionName,
+                  id: delta.id,
+                  via: "peer-group",
+                  groupId: context.groupId
+                });
+              }
             }
           }
           return;
@@ -13285,10 +13470,16 @@ var require_dignity_p2p = __commonJS({
               this.emit("change", {
                 kind: "snapshot",
                 collection: collectionName,
-                id: record.id
+                id: record.id,
+                via: "direct-mesh"
               });
             }
           }
+          return;
+        }
+        if (decrypted.messageType === "record:snapshot-request") {
+          const payload = decrypted.payload || {};
+          await this.handleIncomingRecordSnapshotRequest(payload, decrypted.senderId);
           return;
         }
         if (decrypted.messageType === "record:delta") {
@@ -13298,7 +13489,8 @@ var require_dignity_p2p = __commonJS({
             const applied = this.applyIncomingRecordDelta(collectionName, delta, {
               rejectOnHashMismatch: true,
               via: "direct-mesh",
-              senderId: decrypted.senderId
+              senderId: decrypted.senderId,
+              resyncTargetId: decrypted.senderId
             });
             if (applied) {
               this.emit("change", {
@@ -13306,6 +13498,31 @@ var require_dignity_p2p = __commonJS({
                 collection: collectionName,
                 id: delta.id
               });
+            }
+          }
+          return;
+        }
+        if (decrypted.messageType === "record:deltas") {
+          const payload = decrypted.payload || {};
+          const { collectionName, deltas } = payload;
+          if (collectionName && Array.isArray(deltas)) {
+            for (const delta of deltas) {
+              if (!delta || !delta.id) {
+                continue;
+              }
+              const applied = this.applyIncomingRecordDelta(collectionName, delta, {
+                rejectOnHashMismatch: true,
+                via: "direct-mesh",
+                senderId: decrypted.senderId,
+                resyncTargetId: decrypted.senderId
+              });
+              if (applied) {
+                this.emit("change", {
+                  kind: "delta",
+                  collection: collectionName,
+                  id: delta.id
+                });
+              }
             }
           }
           return;
@@ -13507,6 +13724,9 @@ var require_dignity_p2p = __commonJS({
           deletedAt: record.deletedAt || null,
           version: record.version
         });
+        if (options.senderId) {
+          this.noteDeltaResyncCompleted(collectionName, record.id, options.senderId);
+        }
         return true;
       }
       buildRecordDeltaPayload(raw, previousDataOrHash, options = {}) {
@@ -13590,6 +13810,7 @@ var require_dignity_p2p = __commonJS({
             hint: "Peer is missing the record or baseHash mismatched; pushRecordSnapshot from the owner to catch up.",
             via: options.via || null
           });
+          this.maybeRequestRecordSnapshotAfterDeltaMismatch(collectionName, delta, options);
           return false;
         }
         const currentHash = current.hash || computeContentHash(current.data || {});
@@ -13603,6 +13824,7 @@ var require_dignity_p2p = __commonJS({
             hint: "Peer is missing the record or baseHash mismatched; pushRecordSnapshot from the owner to catch up.",
             via: options.via || null
           });
+          this.maybeRequestRecordSnapshotAfterDeltaMismatch(collectionName, delta, options);
           return false;
         }
         if (current.version >= delta.version) {
@@ -13681,6 +13903,62 @@ var require_dignity_p2p = __commonJS({
           connectToPeers: this.resolveReplicationPeers(collectionName, id, options, { fromRecord: raw })
         });
         return delta;
+      }
+      async pushRecordDeltas(collectionName, entries, options = {}) {
+        if (!Array.isArray(entries) || entries.length === 0) {
+          throw new Error("pushRecordDeltas requires a non-empty entries array");
+        }
+        const deltas = [];
+        for (const entry of entries) {
+          if (!entry || !entry.id) {
+            throw new Error("Each pushRecordDeltas entry requires id");
+          }
+          const collection = this.getCollection(collectionName);
+          const raw = collection.get(entry.id);
+          if (!raw || raw.deletedAt) {
+            throw new Error(`Object ${entry.id} does not exist in ${collectionName}`);
+          }
+          const delta = this.buildRecordDeltaPayload(raw, entry.previousDataOrHash, {
+            ...options,
+            ...entry,
+            collectionName
+          });
+          deltas.push(delta);
+        }
+        await this.broadcastMessage("record:deltas", { collectionName, deltas }, {
+          broadcastScope: options.broadcastScope || this.resolveBroadcastScope({
+            messageType: "record:deltas",
+            collectionName
+          }),
+          connectToPeers: this.resolveReplicationPeers(collectionName, entries[0].id, options)
+        });
+        return deltas;
+      }
+      async publishRecordDeltasToPeerGroup(groupId, collectionName, entries, options = {}) {
+        if (!Array.isArray(entries) || entries.length === 0) {
+          throw new Error("publishRecordDeltasToPeerGroup requires a non-empty entries array");
+        }
+        const deltas = [];
+        for (const entry of entries) {
+          if (!entry || !entry.id) {
+            throw new Error("Each publishRecordDeltas entry requires id");
+          }
+          const collection = this.getCollection(collectionName);
+          const raw = collection.get(entry.id);
+          if (!raw || raw.deletedAt) {
+            throw new Error(`Object ${entry.id} does not exist in ${collectionName}`);
+          }
+          const delta = this.buildRecordDeltaPayload(raw, entry.previousDataOrHash, {
+            ...options,
+            ...entry,
+            collectionName
+          });
+          deltas.push(delta);
+        }
+        return this.publishToPeerGroup(groupId, "record:deltas", {
+          collectionName,
+          deltas
+        }, options);
       }
       async publishRecordDeltaToPeerGroup(groupId, collectionName, id, previousDataOrHash, options = {}) {
         const collection = this.getCollection(collectionName);
