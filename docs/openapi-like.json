@@ -1,6 +1,6 @@
 {
   "name": "dignity.js",
-  "version": "1.23.0",
+  "version": "1.24.0",
   "description": "The scalable data layer of the decentralized browser application ecosystem — P2P object replication with CQRS read replicas, Dignity Apps, and verification policies",
   "lifecycle": {
     "start": "attach network message handler and begin receiving",
@@ -51,6 +51,19 @@
       "publishRecordDeltaToPeerGroup": {
         "method": "publishRecordDeltaToPeerGroup(groupId, collection, id, previousDataOrHash, options)",
         "description": "experimental v1.23.0 — gossip record:delta inner message to a joined PeerGroup"
+      },
+      "pushRecordDeltas": {
+        "method": "pushRecordDeltas(collection, entries, options)",
+        "description": "experimental v1.24.0 — broadcast record:deltas batch; each entry has id and previousDataOrHash; per-entry baseHash/hash checks",
+        "returns": "recordDeltaShape[]"
+      },
+      "publishRecordDeltasToPeerGroup": {
+        "method": "publishRecordDeltasToPeerGroup(groupId, collection, entries, options)",
+        "description": "experimental v1.24.0 — gossip record:deltas batch inner message to a joined PeerGroup"
+      },
+      "sendRecordSnapshotRequest": {
+        "method": "sendRecordSnapshotRequest(targetPeerId, collection, recordId, haveHash)",
+        "description": "experimental v1.24.0 — direct record:snapshot-request to a peer (used by delta auto-resync)"
       },
       "getRecordPeerIds": {
         "method": "getRecordPeerIds(collection, id, options)",
@@ -241,13 +254,13 @@
       "joinPeerGroup": "join scalable gossip group; options: fanout, maxActivePeers, maxHops (default 64), role, tiered, liveCap, tierMode, domainEvents, publisherId",
       "leavePeerGroup": "leave gossip group and scoped presence",
       "listPeerGroupMembers": "list presence in gossip:{groupId} scope",
-      "publishToPeerGroup": "epidemic publish to live tier when tiered; inner types: operation, record:snapshot, record:delta (experimental v1.23.0), domain:event, custom",
+      "publishToPeerGroup": "epidemic publish to live tier when tiered; inner types: operation, record:snapshot, record:delta (experimental v1.23.0), record:deltas (experimental v1.24.0), domain:event, custom",
       "publishPeerGroupBulk": "bulk-tier publish (publisher only); batched domain events and checkpoints",
       "publishPeerGroupCheckpoint": "publish domain-event chain checkpoint to bulk tier",
       "publishRecordToPeerGroup": "publish normalized record snapshot into gossip group",
       "publishRecordDeltaToPeerGroup": "publish record:delta into gossip group (experimental v1.23.0)",
       "getPeerGroupConfig": "returns joined group config including tier and domainEvents flags",
-      "getPeerGroupStats": "{ joinedGroups, seenGossipCount, openConnectionCount, globalMaxOpenConnections, fanInBySourceGroup, fanInDuplicateDrops, publisherRateLimitMetrics }"
+      "getPeerGroupStats": "{ joinedGroups, seenGossipCount, openConnectionCount, globalMaxOpenConnections, fanInBySourceGroup, fanInDuplicateDrops, publisherRateLimitMetrics, deltaResyncMetrics }"
     },
     "verification": {
       "hashVerificationCode": "canonical sha512 hash of verification code + compatibility policy",
@@ -356,6 +369,9 @@
     "content-hash-mismatch": "remote record hash differs from local recompute",
     "content-hash-missing": "record missing hash field on ingest",
     "delta-base-mismatch": "record:delta rejected because local record is missing or baseHash does not match; use pushRecordSnapshot to catch up",
+    "delta-resync-requested": "optional auto-resync (v1.24.0) sent record:snapshot-request to peer",
+    "delta-resync-completed": "snapshot from resync peer restored local record",
+    "delta-resync-request-failed": "record:snapshot-request could not be delivered",
     "domain-event-rejected": "domain event failed verification or policy",
     "tier-announce-failed": "tier metadata announce failed",
     "verification-version-spoof": "remote claims known semver with wrong hash",

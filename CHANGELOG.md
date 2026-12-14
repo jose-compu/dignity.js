@@ -1,5 +1,11 @@
 # Changelog
 
+## dignity.js 1.24.0
+
+Experimental delta feed auto-resync: when `deltaAutoResync` is enabled in security options (default off), receivers that cannot apply a `record:delta` send a direct `record:snapshot-request` to the delta sender (or PeerGroup origin publisher when gossiping). Owners answer with a normal signed `record:snapshot` to the requester only. Options include `deltaResyncCooldownMs`, `deltaResyncMaxInFlight`, and responder rate limits via `deltaResyncAnswerRatePerSecond` / `deltaResyncAnswerBurst`. Warning subtypes `delta-resync-requested`, `delta-resync-completed`, and `delta-resync-request-failed`; `getPeerGroupStats().deltaResyncMetrics` counters. Existing `delta-base-mismatch` warnings unchanged.
+
+Experimental delta batching: `pushRecordDeltas` / `publishRecordDeltasToPeerGroup` and `record:deltas` wire messages apply each entry independently (bad entries do not block siblings). Publisher rate limits charge once per batched message. Playground `record-delta-resync` and `record-delta-batch`.
+
 ## dignity.js 1.23.0
 
 Experimental partial snapshot / delta feeds: `record:delta` messages with `baseHash` and result `hash` checks, `pushRecordDelta`, `publishRecordDeltaToPeerGroup`, pure helpers `computeRecordDelta` / `applyRecordDelta`, and `delta-base-mismatch` warnings when peers should fall back to `pushRecordSnapshot`. Direct mesh and PeerGroup gossip ingest share verification rules with `record:snapshot`. `record:delta` broadcasts participate in optional publisher rate limits. Playground `record-delta-feed`. `record:snapshot` remains full-record only (partial snapshots not mixed into snapshot hash verification).

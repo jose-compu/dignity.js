@@ -25,6 +25,12 @@ declare module 'dignity.js' {
     appPassword?: string;
     broadcastPasswords?: Record<string, string>;
     banDurationMs?: number;
+    /** @experimental v1.24.0 — auto record:snapshot-request on record:delta mismatch (default off) */
+    deltaAutoResync?: boolean;
+    deltaResyncCooldownMs?: number;
+    deltaResyncMaxInFlight?: number;
+    deltaResyncAnswerRatePerSecond?: number;
+    deltaResyncAnswerBurst?: number;
   }
 
   export const DEFAULT_SECURITY_OPTIONS: Required<Pick<
@@ -113,11 +119,25 @@ declare module 'dignity.js' {
     peerIds: string[];
   }
 
+  export interface DeltaResyncMetrics {
+    requested: number;
+    answered: number;
+    completed: number;
+    suppressedCooldown: number;
+    suppressedInFlight: number;
+    suppressedAnswerRateLimit: number;
+  }
+
   export interface PeerGroupStats {
     joinedGroups: string[];
     seenGossipCount: number;
     openConnectionCount: number;
     globalMaxOpenConnections: number;
+    fanInBySourceGroup?: Record<string, number>;
+    fanInDuplicateDrops?: number;
+    publisherRateLimitMetrics?: unknown;
+    /** @experimental v1.24.0 */
+    deltaResyncMetrics?: DeltaResyncMetrics;
   }
 
   export interface DignityP2PConfig {
@@ -174,6 +194,12 @@ declare module 'dignity.js' {
     pushRecordDelta(collection: string, id: string, previousDataOrHash: JsonObject | string, options?: CrudOptions & { patch?: JsonObject; unset?: string[]; previousData?: JsonObject }): Promise<RecordDeltaPayload>;
     /** @experimental v1.23.0 */
     publishRecordDeltaToPeerGroup(groupId: string, collection: string, id: string, previousDataOrHash: JsonObject | string, options?: JsonObject): Promise<JsonObject>;
+    /** @experimental v1.24.0 */
+    pushRecordDeltas(collection: string, entries: Array<JsonObject & { id: string; previousDataOrHash: JsonObject | string }>, options?: CrudOptions): Promise<RecordDeltaPayload[]>;
+    /** @experimental v1.24.0 */
+    publishRecordDeltasToPeerGroup(groupId: string, collection: string, entries: Array<JsonObject & { id: string; previousDataOrHash: JsonObject | string }>, options?: JsonObject): Promise<JsonObject>;
+    /** @experimental v1.24.0 */
+    sendRecordSnapshotRequest(targetPeerId: string, collection: string, recordId: string, haveHash: string | null): Promise<void>;
     buildRecordDeltaPayload(record: DignityRecord, previousDataOrHash: JsonObject | string, options?: JsonObject): RecordDeltaPayload;
     applyIncomingRecordDelta(collection: string, delta: RecordDeltaPayload, options?: JsonObject): boolean;
     restoreRecord(collection: string, record: DignityRecord | DeletedStub, options?: JsonObject): DignityRecord | DeletedStub | null;
