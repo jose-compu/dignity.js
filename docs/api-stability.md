@@ -62,13 +62,15 @@ All events documented in `openapi-like.json` → `events`, `warningSubtypes`, `q
 3. **Support window** — deprecated APIs remain functional for at least **one full minor release** (e.g. deprecated in 1.1, removed no earlier than 2.0).
 4. **Remove** — only in a major release (2.0+), with migration notes.
 
-No public APIs are currently deprecated as of v1.24.0.
+No public APIs are currently deprecated as of v1.25.0.
 
 **Experimental (v1.22.0):** `publisherPublishRatePerSecond`, `publisherPublishBurst`, `publisherratelimited`, `PUBLISHER_RATE_LIMIT`, and `getPeerGroupStats().publisherRateLimitMetrics` / fan-in fields may change before stabilization.
 
 **Experimental (v1.23.0):** `record:delta` messaging, `pushRecordDelta`, `publishRecordDeltaToPeerGroup`, `buildRecordDeltaPayload`, `applyIncomingRecordDelta`, `computeRecordDelta`, `applyRecordDelta`, `computeContentHash`, `change` events with `kind: 'delta'`, and warning subtype `delta-base-mismatch` may change before stabilization.
 
 **Experimental (v1.24.0):** `record:snapshot-request` / `record:snapshot` auto-resync path, security options `deltaAutoResync` (default off), `deltaResyncCooldownMs`, `deltaResyncMaxInFlight`, `deltaResyncAnswerRatePerSecond`, `deltaResyncAnswerBurst`, `sendRecordSnapshotRequest`, warning subtypes `delta-resync-requested`, `delta-resync-completed`, and `delta-resync-request-failed`, `getPeerGroupStats().deltaResyncMetrics`, batched `record:deltas`, `pushRecordDeltas`, and `publishRecordDeltasToPeerGroup`. Publisher rate limits count batched delta messages once per wire message (not per entry). `deltaBatchWindowMs` coalescing is not implemented yet.
+
+**Experimental (v1.25.0):** `assignCapacityScaleRelayChildBudget`, `relayTierMaxDegree`, `sortPeersForInteriorRelay`, `CAPACITY_HIGH_UPLINK_BPS`, and optional `interiorMargin` / `tierMaxDegree` on `assignRelayChildBudget` and `assignRelayChildren` (defaults preserve prior capacity budgeting unless set).
 
 Experimental streaming helpers (`STREAMING_API_EXPERIMENTAL`, `createStreamSession`, signed and sealed private media chunks, `createPublicStreamBroadcaster`, WebRTC signaling/transport, related public-path helpers, **`runScaleSimulation`**, **WebCodecs capture** (`createBrowserCaptureSource`, `createWebCodecsDecoder`, `createWebCodecsAudioDecoder`, `createMsePlayer`), **RFC 8888 / RTP ingest helpers**, **`dignity.js/node` origin ingest**, and **`createNodeWebRTCPeerFactory` / `getNodeWebRTCBackendStatus` / `createNodeStreamOrigin({ webrtc })` / SCTP message fragmentation options and error codes (`NODE_WEBRTC_MESSAGE_TOO_LARGE`, `NODE_WEBRTC_REASSEMBLY_OVERFLOW`)**) may change without a major release until the streaming roadmap is finalized ([#152](https://github.com/jose-compu/dignity.js/issues/152)).
 

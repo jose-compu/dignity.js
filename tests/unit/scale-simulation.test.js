@@ -46,8 +46,11 @@ describe('runScaleSimulation', () => {
     expect(capacity.claim.failedChecks).toContain('stall');
   });
 
-  test('matches committed capacity benchmark JSON', () => {
-    const CAP_BENCHMARK = path.join(__dirname, '../../docs/benchmarks/scale-simulation-capacity.json');
+  test('matches committed v1.25.0 capacity benchmark JSON', () => {
+    const CAP_BENCHMARK = path.join(
+      __dirname,
+      '../../docs/benchmarks/scale-simulation-capacity-v1.25.0.json'
+    );
     const live = runScaleSimulation({ seed: DEFAULT_SEED, profile: 'ci', childAssignment: 'capacity' });
     const committed = JSON.parse(fs.readFileSync(CAP_BENCHMARK, 'utf8'));
     expect(live).toEqual(committed);

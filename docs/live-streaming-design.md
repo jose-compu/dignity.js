@@ -243,6 +243,20 @@ Feasibility argument: 10M **concurrent** viewers implies ~6 relay hops at degree
 
 **Claim:** capacity mode remains **`qualified`** — stall rate improves versus uniform but is still non-zero under fixed upload-cap assumptions; effective hop depth rises when mean child degree drops. **10M remains a design target.**
 
+**v1.25.0 (qualified scale claim retune)** tightens capacity relay planning in `runScaleSimulation` only (uniform JSON unchanged): peak HD720 layer (L2) bitrate on marginal uplink, L1 planning on uplink ≥ 25 Mbps, tier fan-out caps, weak-uplink leaf threshold, and `assignCapacityScaleRelayChildBudget` for tests. Public `createPublicStreamRelay` defaults stay uniform; optional `interiorMargin` and `tierMaxDegree` on `assignRelayChildBudget` / `assignRelayChildren` are experimental. Benchmark: [`scale-simulation-capacity-v1.25.0.json`](./benchmarks/scale-simulation-capacity-v1.25.0.json) (seed `1520714`, profile `ci`). v1.16.0 capacity numbers remain in [`scale-simulation-capacity.json`](./benchmarks/scale-simulation-capacity.json).
+
+| Metric (seed 1520714, profile `ci`) | Uniform (v1.14.0) | Capacity v1.16.0 | Capacity v1.25.0 |
+|------------------------------------|--------------------|------------------|------------------|
+| Sampled relay stall share | 0.2305 | 0.2051 | 0.0723 |
+| Analytic hops at \(N=10^7\), \(d=16\) | 6 | 6 (table) | 6 (table) |
+| Effective hops (capacity fan-out model) | — | 8 | 8 |
+| Effective mean child degree | — | 8 | 8 |
+| `repairMs` at max claim depth | 1480 ms (depth 6) | 1640 ms (depth 8) | 1640 ms (depth 8) |
+| 1000 Mbps origin vs degree-16 HD stack | covers | covers | covers |
+| Claim | `qualified` (stall) | `qualified` (hops, stall) | `qualified` (hops, stall) |
+
+**Claim:** v1.25.0 remains **`qualified`**, not `topology`. Sampled stall share fell versus v1.16.0 under the same seed and upload-cap table; effective hops at 10M viewers stay 8 in this simulation. This is still not 10M WebRTC sessions.
+
 ---
 
 ## Milestone mapping (#152)

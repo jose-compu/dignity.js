@@ -43,7 +43,8 @@ Seeded fan-out model (`runScaleSimulation`) — not a WebRTC load test.
 
 | File | `childAssignment` | Command |
 | --- | --- | --- |
-| [`scale-simulation-capacity.json`](./scale-simulation-capacity.json) | `capacity` (seed `1520714`, profile `ci`) | `node -e "require('./src').runScaleSimulation({childAssignment:'capacity'})"` or playground `stream-capacity-relays` |
+| [`scale-simulation-capacity.json`](./scale-simulation-capacity.json) | `capacity` v1.16.0 baseline (seed `1520714`, profile `ci`) | historical |
+| [`scale-simulation-capacity-v1.25.0.json`](./scale-simulation-capacity-v1.25.0.json) | `capacity` v1.25.0 (seed `1520714`, profile `ci`) | `node -e "require('./src').runScaleSimulation({childAssignment:'capacity'})"` or playground `stream-capacity-relays` |
 
 ## Stream signaling stress (v1.15.0)
 
