@@ -2131,8 +2131,15 @@ log('stall rate:', result.stall.stallRate);`
     id: 'stream-capacity-relays',
     group: 'v116',
     title: 'Capacity-aware relay children',
-    description: 'v1.16.0 (#152): uplink ÷ forward layer bitrate child budgets on a mixed-uplink tree.',
-    code: `const { assignRelayChildren, RENDITION_PROFILE_HD720, layerRequiredBps, DEFAULT_HEADROOM_FACTOR } = dignity;
+    description: 'v1.25.0 (#152): tiered relay budgets plus seeded capacity scale sim (stall share 0.072, 8 hops at 10M).',
+    code: `const {
+  assignRelayChildren,
+  runScaleSimulation,
+  RENDITION_PROFILE_HD720,
+  layerRequiredBps,
+  DEFAULT_HEADROOM_FACTOR,
+  DEFAULT_SCALE_SIM_SEED
+} = dignity;
 const forwardBps = layerRequiredBps(RENDITION_PROFILE_HD720, 'L1', DEFAULT_HEADROOM_FACTOR);
 const peers = [
   { id: 'leaf-5m', uplinkBps: 5_000_000 },
@@ -2141,9 +2148,13 @@ const peers = [
   { id: 'super-1g', uplinkBps: 1_000_000_000 }
 ];
 const budgets = assignRelayChildren({ peers, forwardLayerBps: forwardBps, maxDegree: 16 });
-    for (const row of budgets) {
-      log(row.peerId, 'childBudget:', row.childBudget);
-}`
+for (const row of budgets) {
+  log(row.peerId, 'childBudget:', row.childBudget);
+}
+const sim = runScaleSimulation({ seed: DEFAULT_SCALE_SIM_SEED, profile: 'ci', childAssignment: 'capacity' });
+log('scale sim stall rate:', sim.stall.stallRate);
+log('effective hops at 10M:', sim.fanOut.hopsAt10M);
+log('claim:', sim.claim.status);`
   },
   {
     id: 'stream-webcodecs-capture',

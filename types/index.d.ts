@@ -636,10 +636,24 @@ declare module 'dignity.js' {
 
   export const DEFAULT_SCALE_SIM_SEED: number;
 
+  export const CAPACITY_HIGH_UPLINK_BPS: number;
+
+  export function relayTierMaxDegree(uplinkBps: number, maxDegree?: number): number;
+
   export function assignRelayChildBudget(options: {
     uplinkBps: number;
     forwardLayerBps: number;
     maxDegree?: number;
+    interiorMargin?: number;
+    tierMaxDegree?: boolean;
+  }): number;
+
+  export function assignCapacityScaleRelayChildBudget(options: {
+    uplinkBps: number;
+    midForwardLayerBps: number;
+    peakForwardLayerBps: number;
+    maxDegree?: number;
+    weakInteriorMargin?: number;
   }): number;
 
   export function selectRelayChildren(childIds: string[], budget: number): string[];
@@ -648,7 +662,12 @@ declare module 'dignity.js' {
     peers: Array<{ id: string; uplinkBps: number }>;
     forwardLayerBps: number;
     maxDegree?: number;
+    interiorMargin?: number;
   }): Array<{ peerId: string; uplinkBps: number; childBudget: number }>;
+
+  export function sortPeersForInteriorRelay(
+    peers: Array<{ id: string; uplinkBps: number }>
+  ): Array<{ id: string; uplinkBps: number }>;
 
   export function runScaleSimulation(options?: {
     seed?: number;

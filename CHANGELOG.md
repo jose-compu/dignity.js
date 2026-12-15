@@ -1,5 +1,9 @@
 # Changelog
 
+## dignity.js 1.25.0
+
+Qualified 10M scale claim retune (#152): capacity `runScaleSimulation` uses peak-layer (L2) forward planning on marginal uplink, mid-layer (L1) planning on uplink at or above 25 Mbps, tier fan-out caps, and a weak-uplink leaf threshold. New helpers `assignCapacityScaleRelayChildBudget`, `relayTierMaxDegree`, and `sortPeersForInteriorRelay`; optional experimental `interiorMargin` and `tierMaxDegree` on `assignRelayChildBudget` / `assignRelayChildren`. Uniform benchmark JSON unchanged. Seeded capacity benchmark (profile `ci`, seed `1520714`): sampled relay stall share about **0.205** (v1.16.0) to **0.072** (v1.25.0); effective hops at 10M viewers remain **8** (`repairMs` at depth 8 still **1640 ms**). Claim stays **qualified** (hops and stall), not topology. Benchmark [`docs/benchmarks/scale-simulation-capacity-v1.25.0.json`](./docs/benchmarks/scale-simulation-capacity-v1.25.0.json). Playground `stream-capacity-relays` logs the v1.25.0 capacity sim row.
+
 ## dignity.js 1.24.0
 
 Experimental delta feed auto-resync: when `deltaAutoResync` is enabled in security options (default off), receivers that cannot apply a `record:delta` send a direct `record:snapshot-request` to the delta sender (or PeerGroup origin publisher when gossiping). Owners answer with a normal signed `record:snapshot` to the requester only. Options include `deltaResyncCooldownMs`, `deltaResyncMaxInFlight`, and responder rate limits via `deltaResyncAnswerRatePerSecond` / `deltaResyncAnswerBurst`. Warning subtypes `delta-resync-requested`, `delta-resync-completed`, and `delta-resync-request-failed`; `getPeerGroupStats().deltaResyncMetrics` counters. Existing `delta-base-mismatch` warnings unchanged.

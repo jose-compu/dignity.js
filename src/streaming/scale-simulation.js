@@ -11,7 +11,10 @@ const { createSignedMediaChunk, verifyMediaChunk, decodeMediaChunkPayload } = re
 const { createReceiverReport } = require('./receiver-report');
 const { layerRequiredBps, DEFAULT_HEADROOM_FACTOR } = require('./layer-selector');
 const { createRelayLayerPolicy } = require('./relay-layer-policy');
-const { assignRelayChildBudget } = require('./relay-child-assignment');
+const { assignCapacityScaleRelayChildBudget } = require('./relay-child-assignment');
+
+/** Leaf-only threshold on marginal uplink when planning with peak layer bitrate. */
+const CAPACITY_WEAK_INTERIOR_MARGIN = 1.35;
 
 const DEFAULT_SEED = 1520714;
 const HEADROOM = DEFAULT_HEADROOM_FACTOR;
@@ -121,9 +124,16 @@ function mbpsToBps(mbps) {
  * @param {() => number} next
  * @param {number} peerCap
  * @param {'uniform' | 'capacity'} childAssignment
- * @param {number} [forwardLayerBps] required when childAssignment is capacity
+ * @param {number} [midForwardLayerBps] L1 bitrate when childAssignment is capacity
+ * @param {number} [peakForwardLayerBps] L2 bitrate when childAssignment is capacity
  */
-function sampleRelays(next, peerCap, childAssignment = 'uniform', forwardLayerBps = 0) {
+function sampleRelays(
+  next,
+  peerCap,
+  childAssignment = 'uniform',
+  midForwardLayerBps = 0,
+  peakForwardLayerBps = 0
+) {
   const relayCapsMbps = UPLOAD_CAP_ASSUMPTIONS_Mbps.relay;
   const superCapsMbps = UPLOAD_CAP_ASSUMPTIONS_Mbps.superPeer;
   const relays = [];
@@ -137,10 +147,12 @@ function sampleRelays(next, peerCap, childAssignment = 'uniform', forwardLayerBp
     const capBps = mbpsToBps(capMbps);
     let childCount;
     if (childAssignment === 'capacity') {
-      childCount = assignRelayChildBudget({
+      childCount = assignCapacityScaleRelayChildBudget({
         uplinkBps: capBps,
-        forwardLayerBps,
-        maxDegree: SCALE_TARGET_D
+        midForwardLayerBps,
+        peakForwardLayerBps,
+        maxDegree: SCALE_TARGET_D,
+        weakInteriorMargin: CAPACITY_WEAK_INTERIOR_MARGIN
       });
     } else {
       childCount = 1 + Math.floor(next() * SCALE_TARGET_D);
@@ -365,7 +377,8 @@ function runScaleSimulation({
   const next = createPrng(seed >>> 0);
   const peerCap = PEER_CAP[simProfile];
   const renditionProfile = RENDITION_PROFILE_HD720;
-  const typicalForwardBps = layerRequiredBps(renditionProfile, 'L1', HEADROOM);
+  const midForwardLayerBps = layerRequiredBps(renditionProfile, 'L1', HEADROOM);
+  const peakForwardLayerBps = layerRequiredBps(renditionProfile, 'L2', HEADROOM);
 
   const targets = buildAnalyticTargets();
   const repair = {
@@ -378,7 +391,13 @@ function runScaleSimulation({
     series: buildRepairSeries()
   };
 
-  const relays = sampleRelays(next, peerCap, childAssignment, typicalForwardBps);
+  const relays = sampleRelays(
+    next,
+    peerCap,
+    childAssignment,
+    midForwardLayerBps,
+    peakForwardLayerBps
+  );
   const stall = simulateStalls(next, relays);
   const fanOut = summarizeFanOut(relays, childAssignment);
   const origin = evaluateOriginCoverage(SCALE_TARGET_D);

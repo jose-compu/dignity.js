@@ -38796,18 +38796,53 @@ var require_simulcast_publish = __commonJS({
 // src/streaming/relay-child-assignment.js
 var require_relay_child_assignment = __commonJS({
   "src/streaming/relay-child-assignment.js"(exports, module) {
-    function assignRelayChildBudget({ uplinkBps, forwardLayerBps, maxDegree = 16 }) {
+    var CAPACITY_HIGH_UPLINK_BPS = 25e6;
+    function relayTierMaxDegree(uplinkBps, maxDegree = 16) {
+      const max = Math.max(0, Math.floor(maxDegree));
+      if (max === 0) {
+        return 0;
+      }
+      const mbps = uplinkBps / 1e6;
+      if (mbps >= 50) {
+        return max;
+      }
+      if (mbps >= 20) {
+        return Math.min(max, 12);
+      }
+      if (mbps >= 10) {
+        return Math.min(max, 8);
+      }
+      if (mbps >= 5) {
+        return Math.min(max, 4);
+      }
+      return Math.min(max, 2);
+    }
+    function assignRelayChildBudget({
+      uplinkBps,
+      forwardLayerBps,
+      maxDegree = 16,
+      interiorMargin = 1,
+      tierMaxDegree = false
+    }) {
       if (!Number.isFinite(uplinkBps) || uplinkBps <= 0) {
         return 0;
       }
       if (!Number.isFinite(forwardLayerBps) || forwardLayerBps <= 0) {
         return 0;
       }
+      const margin = Number.isFinite(interiorMargin) && interiorMargin > 0 ? interiorMargin : 1;
+      if (margin > 1 && uplinkBps < forwardLayerBps * margin) {
+        return 0;
+      }
       const max = Math.max(0, Math.floor(maxDegree));
       if (max === 0) {
         return 0;
       }
-      const raw = Math.floor(uplinkBps / forwardLayerBps);
+      let raw = Math.floor(uplinkBps / forwardLayerBps);
+      if (tierMaxDegree) {
+        const tierCap = relayTierMaxDegree(uplinkBps, max);
+        raw = Math.min(raw, tierCap);
+      }
       return Math.min(max, Math.max(0, raw));
     }
     function selectRelayChildren(childIds, budget) {
@@ -38820,7 +38855,7 @@ var require_relay_child_assignment = __commonJS({
       const n = Math.min(childIds.length, Math.floor(budget));
       return childIds.slice(0, n);
     }
-    function assignRelayChildren({ peers, forwardLayerBps, maxDegree = 16 }) {
+    function assignRelayChildren({ peers, forwardLayerBps, maxDegree = 16, interiorMargin = 1 }) {
       if (!Array.isArray(peers)) {
         throw new TypeError("peers must be an array");
       }
@@ -38832,14 +38867,52 @@ var require_relay_child_assignment = __commonJS({
         return {
           peerId: peer.id,
           uplinkBps,
-          childBudget: assignRelayChildBudget({ uplinkBps, forwardLayerBps, maxDegree })
+          childBudget: assignRelayChildBudget({
+            uplinkBps,
+            forwardLayerBps,
+            maxDegree,
+            interiorMargin
+          })
         };
       });
     }
+    function assignCapacityScaleRelayChildBudget({
+      uplinkBps,
+      midForwardLayerBps,
+      peakForwardLayerBps,
+      maxDegree = 16,
+      weakInteriorMargin = 1.35
+    }) {
+      const highUplink = uplinkBps >= CAPACITY_HIGH_UPLINK_BPS;
+      return assignRelayChildBudget({
+        uplinkBps,
+        forwardLayerBps: highUplink ? midForwardLayerBps : peakForwardLayerBps,
+        maxDegree,
+        interiorMargin: highUplink ? 1 : weakInteriorMargin,
+        tierMaxDegree: true
+      });
+    }
+    function sortPeersForInteriorRelay(peers) {
+      if (!Array.isArray(peers)) {
+        throw new TypeError("peers must be an array");
+      }
+      return peers.map((peer, index) => ({ peer, index })).sort((a, b) => {
+        const ua = Number(a.peer.uplinkBps);
+        const ub = Number(b.peer.uplinkBps);
+        if (ub !== ua) {
+          return ub - ua;
+        }
+        return a.index - b.index;
+      }).map(({ peer }) => peer);
+    }
     module.exports = {
+      CAPACITY_HIGH_UPLINK_BPS,
+      relayTierMaxDegree,
       assignRelayChildBudget,
+      assignCapacityScaleRelayChildBudget,
       selectRelayChildren,
-      assignRelayChildren
+      assignRelayChildren,
+      sortPeersForInteriorRelay
     };
   }
 });
@@ -40574,7 +40647,8 @@ var require_scale_simulation = __commonJS({
     var { createReceiverReport } = require_receiver_report();
     var { layerRequiredBps, DEFAULT_HEADROOM_FACTOR } = require_layer_selector();
     var { createRelayLayerPolicy } = require_relay_layer_policy();
-    var { assignRelayChildBudget } = require_relay_child_assignment();
+    var { assignCapacityScaleRelayChildBudget } = require_relay_child_assignment();
+    var CAPACITY_WEAK_INTERIOR_MARGIN = 1.35;
     var DEFAULT_SEED = 1520714;
     var HEADROOM = DEFAULT_HEADROOM_FACTOR;
     var SCALE_TARGET_N = 1e7;
@@ -40640,7 +40714,7 @@ var require_scale_simulation = __commonJS({
     function mbpsToBps(mbps) {
       return Math.round(mbps * 1e6);
     }
-    function sampleRelays(next, peerCap, childAssignment = "uniform", forwardLayerBps = 0) {
+    function sampleRelays(next, peerCap, childAssignment = "uniform", midForwardLayerBps = 0, peakForwardLayerBps = 0) {
       const relayCapsMbps = UPLOAD_CAP_ASSUMPTIONS_Mbps.relay;
       const superCapsMbps = UPLOAD_CAP_ASSUMPTIONS_Mbps.superPeer;
       const relays = [];
@@ -40651,10 +40725,12 @@ var require_scale_simulation = __commonJS({
         const capBps = mbpsToBps(capMbps);
         let childCount;
         if (childAssignment === "capacity") {
-          childCount = assignRelayChildBudget({
+          childCount = assignCapacityScaleRelayChildBudget({
             uplinkBps: capBps,
-            forwardLayerBps,
-            maxDegree: SCALE_TARGET_D
+            midForwardLayerBps,
+            peakForwardLayerBps,
+            maxDegree: SCALE_TARGET_D,
+            weakInteriorMargin: CAPACITY_WEAK_INTERIOR_MARGIN
           });
         } else {
           childCount = 1 + Math.floor(next() * SCALE_TARGET_D);
@@ -40844,7 +40920,8 @@ var require_scale_simulation = __commonJS({
       const next = createPrng(seed >>> 0);
       const peerCap = PEER_CAP[simProfile];
       const renditionProfile = RENDITION_PROFILE_HD720;
-      const typicalForwardBps = layerRequiredBps(renditionProfile, "L1", HEADROOM);
+      const midForwardLayerBps = layerRequiredBps(renditionProfile, "L1", HEADROOM);
+      const peakForwardLayerBps = layerRequiredBps(renditionProfile, "L2", HEADROOM);
       const targets = buildAnalyticTargets();
       const repair = {
         assumptions: {
@@ -40855,7 +40932,13 @@ var require_scale_simulation = __commonJS({
         },
         series: buildRepairSeries()
       };
-      const relays = sampleRelays(next, peerCap, childAssignment, typicalForwardBps);
+      const relays = sampleRelays(
+        next,
+        peerCap,
+        childAssignment,
+        midForwardLayerBps,
+        peakForwardLayerBps
+      );
       const stall = simulateStalls(next, relays);
       const fanOut = summarizeFanOut(relays, childAssignment);
       const origin = evaluateOriginCoverage(SCALE_TARGET_D);
@@ -42810,8 +42893,12 @@ var require_src = __commonJS({
       runSimulcastLoadTrace,
       runScaleSimulation,
       assignRelayChildBudget,
+      assignCapacityScaleRelayChildBudget,
+      relayTierMaxDegree,
       selectRelayChildren,
       assignRelayChildren,
+      sortPeersForInteriorRelay,
+      CAPACITY_HIGH_UPLINK_BPS,
       normalizePrivateRecipients,
       validateStreamAccessConfig,
       StreamSession,
@@ -42977,8 +43064,12 @@ var require_src = __commonJS({
       runSimulcastLoadTrace,
       runScaleSimulation,
       assignRelayChildBudget,
+      assignCapacityScaleRelayChildBudget,
+      relayTierMaxDegree,
       selectRelayChildren,
       assignRelayChildren,
+      sortPeersForInteriorRelay,
+      CAPACITY_HIGH_UPLINK_BPS,
       normalizePrivateRecipients,
       validateStreamAccessConfig,
       StreamSession,
@@ -44292,7 +44383,7 @@ function Lobby({
       emptyText: "No finished games yet.",
       onOpen: handleOpenGame
     }
-  ))), /* @__PURE__ */ import_react.default.createElement("section", { className: "lobby lobby__top" }, /* @__PURE__ */ import_react.default.createElement("div", { className: "lobby__hero" }, /* @__PURE__ */ import_react.default.createElement("p", { className: "eyebrow" }, "dignity.js v1.24.0 \xB7 decentralized demo"), /* @__PURE__ */ import_react.default.createElement("h1", null, "3D Chess on dignity.js"), /* @__PURE__ */ import_react.default.createElement("p", null, "Peer-to-peer chess over PeerJS signaling, scoped broadcast encryption, credential-derived signing keys, dual-signed resume links, and scalable spectator feeds via PeerGroup gossip."), /* @__PURE__ */ import_react.default.createElement("label", { className: "lobby__nickname", htmlFor: usernameInputId }, "Username", /* @__PURE__ */ import_react.default.createElement(
+  ))), /* @__PURE__ */ import_react.default.createElement("section", { className: "lobby lobby__top" }, /* @__PURE__ */ import_react.default.createElement("div", { className: "lobby__hero" }, /* @__PURE__ */ import_react.default.createElement("p", { className: "eyebrow" }, "dignity.js v1.25.0 \xB7 decentralized demo"), /* @__PURE__ */ import_react.default.createElement("h1", null, "3D Chess on dignity.js"), /* @__PURE__ */ import_react.default.createElement("p", null, "Peer-to-peer chess over PeerJS signaling, scoped broadcast encryption, credential-derived signing keys, dual-signed resume links, and scalable spectator feeds via PeerGroup gossip."), /* @__PURE__ */ import_react.default.createElement("label", { className: "lobby__nickname", htmlFor: usernameInputId }, "Username", /* @__PURE__ */ import_react.default.createElement(
     "input",
     {
       id: usernameInputId,

@@ -1,6 +1,6 @@
 {
   "name": "dignity.js",
-  "version": "1.24.0",
+  "version": "1.25.0",
   "description": "The scalable data layer of the decentralized browser application ecosystem — P2P object replication with CQRS read replicas, Dignity Apps, and verification policies",
   "lifecycle": {
     "start": "attach network message handler and begin receiving",
@@ -334,7 +334,7 @@
       "gossip": "PEER_GROUP_SCOPE_PREFIX, DEFAULT_PEER_GROUP_OPTIONS, peerGroupScope, parsePeerGroupScope, selectFanoutPeers",
       "apps": "DIGNITY_APP_MANIFEST_SCHEMA_VERSION",
       "node": "createNodeStreamOrigin, createNodeWebRTCPeerFactory, createFileMediaIngest, createFfmpegMediaIngest, resolveNodeMediaIngest (dignity.js/node; optional node-datachannel/werift peer)",
-      "streamingExperimental": "parseAnnexBAccessUnits, parseFmp4Fragments, createSignedMediaChunk (v3 rendition), resolveRendition, createBandwidthEstimator, createLayerSelector, createPlayoutBuffer, createRelayLayerPolicy, normalizeSimulcastLayers, runSimulcastLoadTrace, runScaleSimulation, assignRelayChildBudget, assignRelayChildren, publishSimulcastTick, sealPrivateMediaChunk, createPublicStreamRelay, detectWebCodecsSupport, createBrowserCaptureSource, createWebCodecsDecoder (#152 experimental)"
+      "streamingExperimental": "parseAnnexBAccessUnits, parseFmp4Fragments, createSignedMediaChunk (v3 rendition), resolveRendition, createBandwidthEstimator, createLayerSelector, createPlayoutBuffer, createRelayLayerPolicy, normalizeSimulcastLayers, runSimulcastLoadTrace, runScaleSimulation, assignRelayChildBudget, assignCapacityScaleRelayChildBudget, relayTierMaxDegree, assignRelayChildren, sortPeersForInteriorRelay, publishSimulcastTick, sealPrivateMediaChunk, createPublicStreamRelay, detectWebCodecsSupport, createBrowserCaptureSource, createWebCodecsDecoder (#152 experimental)"
     }
   },
   "events": {
@@ -514,8 +514,11 @@
     "createLayerSequenceTracker": "per-layer sequence counter for simulcast publish",
     "runSimulcastLoadTrace": "scripted origin → relay → viewer simulcast load trace",
     "runScaleSimulation": "seeded analytic and discrete-event fan-out scale model (uniform or capacity child assignment)",
-    "assignRelayChildBudget": "uplink-based relay child slot budget (milestone 8)",
+    "assignRelayChildBudget": "uplink-based relay child slot budget (milestone 8; optional interiorMargin, tierMaxDegree v1.25.0)",
+    "assignCapacityScaleRelayChildBudget": "capacity scale-sim child budget (peak vs mid layer, tier caps; v1.25.0)",
+    "relayTierMaxDegree": "Mbps-tier fan-out cap for capacity planning (v1.25.0)",
     "assignRelayChildren": "per-peer child budgets for a mixed-uplink tree (milestone 8)",
+    "sortPeersForInteriorRelay": "stable sort peers by uplink for interior relay attach order (v1.25.0)",
     "detectWebCodecsSupport": "feature detect VideoEncoder/VideoDecoder; throws WebCodecsNotSupportedError when used without support",
     "createBrowserCaptureSource": "MediaStream to VideoEncoder to signed chunk v3 (H.264/VP8; optional simulcast layers)",
     "createWebCodecsDecoder": "verified signed chunks to VideoDecoder with keyframe gate on layer switch",
